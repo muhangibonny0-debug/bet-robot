@@ -398,6 +398,7 @@ function readPendingTargetUpdate(stateFile, currentTarget) {
 
 // Compute genuine backend progress object (never fabricates 100% before completion).
 function buildProgress(stageKey, stageLabel, startedMs, counts, totalInventory = 0, percentOverride = null, extra = {}) {
+  counts = (counts && typeof counts === 'object') ? counts : {};
   const elapsedSec = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
   let percent = percentOverride;
   let estimatedRemainingSec = null;
@@ -1636,7 +1637,7 @@ async function main() {
               state.counts.projectedCombinedOdds = null;
               state.counts.targetReached = false;
               state.counts.selectionFrozen = false;
-              state.progress = buildProgress('evaluating_markets', `Evaluating markets (${state.counts.marketsEvaluatedFixtures}/${eligibleWithStats.length} fixtures · ${qualifiedNow} qualified)`, allEvents.length, null, {
+              state.progress = buildProgress('evaluating_markets', `Evaluating markets (${state.counts.marketsEvaluatedFixtures}/${eligibleWithStats.length} fixtures · ${qualifiedNow} qualified)`, started, state.counts, allEvents.length, null, {
                 targetOdds: req.target,
                 targetLocked: state.targetLocked,
                 lastCompletedStage: state.lastCompletedStage,
