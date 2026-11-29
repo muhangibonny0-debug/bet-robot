@@ -7,17 +7,21 @@ const ex = require('./extract');
 const approvedMarkets = require('./approved_markets');
 const sportMarkets = require('./sport_markets');
 
-// Normalise letter/number boundaries ("Under2.5" -> "under 2.5") while preserving decimal lines ("2.5").
+// Normalise letter/number boundaries ("Under2.5" -> "under 2.5") while preserving
+// decimal lines ("2.5") AND explicit +/- handicap signs ("+0.5" vs "-0.5").
 function normalizeSlipText(s) {
   return String(s || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/([+-])\s*(\d)/g, (_, sign, d) => ` ${sign === '+' ? '__plus__' : '__minus__'}${d}`)
     .replace(/([a-z])(\d)/g, '$1 $2')
     .replace(/(\d)([a-z])/g, '$1 $2')
     .replace(/(\d)\.(\d)/g, '$1__dot__$2')
     .replace(/[^a-z0-9_ ]/g, ' ')
     .replace(/__dot__/g, '.')
+    .replace(/__plus__/g, '+')
+    .replace(/__minus__/g, '-')
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1012,6 +1016,62 @@ async function share(site, page, legs) {
   return out;
 }
 
+// Strict all-or-nothing ticket reconciliation against intended selections AND target odds.
+// Prevents the Mlyb5f defect where 18 intended legs (101.10 odds) silently became 10 legs (19.35 odds).
+function reconcileTicketIntegrity({ intendedLegs, addedLegs, independentCheck, targetOdds = 0, limitReached50 = false, minTargetRatio = 0.95 }) {
+  const intended = Array.isArray(intendedLegs) ? intendedLegs : [];
+  const added = Array.isArray(addedLegs) ? addedLegs : [];
+  const intendedOdds = intended.length
+    ? Math.round(intended.reduce((p, l) => p * (Number(l.odds) || 1), 1) * 100) / 100
+    : 0;
+  const addedOdds = added.length
+    ? Math.round(added.reduce((p, l) => p * (Number(l.odds) || 1), 1) * 100) / 100
+    : 0;
+  const loadedCount = independentCheck && Number.isFinite(independentCheck.loadedCount) ? independentCheck.loadedCount : 0;
+  const verifiedCount = independentCheck && Number.isFinite(independentCheck.verifiedCount) ? independentCheck.verifiedCount : 0;
+  const loadedOdds = independentCheck && Number.isFinite(independentCheck.loadedOdds) && independentCheck.loadedOdds > 1
+    ? independentCheck.loadedOdds
+    : 0;
+  const authoritativeOdds = loadedOdds > 1 ? loadedOdds : addedOdds;
+
+  const issues = [];
+  if (added.length !== intended.length) {
+    issues.push(`selection transfer mismatch: only ${added.length}/${intended.length} intended selections were accepted by BangBet`);
+  }
+  if (!independentCheck || !independentCheck.ok) {
+    issues.push((independentCheck && independentCheck.why) || 'independent booking-code verification failed');
+  } else {
+    if (verifiedCount !== intended.length) {
+      issues.push(`verified slip leg mismatch: ${verifiedCount}/${intended.length} legs verified on loaded slip`);
+    }
+    if (loadedCount > 0 && loadedCount !== intended.length) {
+      issues.push(`bookmaker slip count mismatch: BangBet loaded ${loadedCount} selections instead of ${intended.length}`);
+    }
+  }
+  const target = Number(targetOdds) || 0;
+  if (target > 1.0 && !limitReached50) {
+    const floor = Math.round(target * minTargetRatio * 100) / 100;
+    if (authoritativeOdds < floor) {
+      issues.push(`verified combined odds ${authoritativeOdds.toFixed(2)} failed target odds ${target.toFixed(2)} (minimum ${floor.toFixed(2)})`);
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    intendedCount: intended.length,
+    addedCount: added.length,
+    loadedCount,
+    verifiedCount,
+    intendedOdds,
+    addedOdds,
+    loadedOdds,
+    authoritativeOdds,
+    targetOdds: target,
+    issues,
+    why: issues.join('; '),
+  };
+}
+
 const MAX_TICKET_SELECTIONS = 50;
 
 // Independently verify a returned BangBet share code in a clean isolated browser context
@@ -1123,11 +1183,19 @@ async function verifyBookingCode(site, code, legs) {
       const hm = slipText.match(/\bbetslip\s+(\d{1,2})\b/i);
       if (hm) loadedCount = Number(hm[1]);
     }
+    // Extract bookmaker-reported combined odds from the loaded betslip when visible
+    let loadedOdds = 0;
+    const oddsMatch = bodyText.match(/(?:total\s*odds|combined\s*odds|odds)\s*[:@]?\s*(\d+(?:\.\d{1,4})?)/i);
+    if (oddsMatch) {
+      const parsedOdds = Number(oddsMatch[1]);
+      if (Number.isFinite(parsedOdds) && parsedOdds > 1.0) loadedOdds = parsedOdds;
+    }
     const v = verifySlipText(bodyText, legs);
     const countOk = loadedCount === legs.length || (loadedCount === 0 && v.ok && slipText.length > 20);
     return {
       ok: !!(v.ok && countOk),
       loadedCount,
+      loadedOdds,
       verifiedCount: v.verified.length,
       missingLegs: v.missing.map((l) => `${l.home} v ${l.away} (${l.outcome})`),
       why: v.ok && countOk
@@ -1252,10 +1320,13 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
         };
         res.missingLegs.push(`${leg.home} v ${leg.away} (${leg.outcome})`);
         if (r.unavailable && !r.fatalSlipState) {
-          // Selection unavailable/suspended before clicking -> betslip state remains clean;
-          // record exact failure reason without substituting and safely continue remaining legs.
+          // Strict all-or-nothing ticket integrity (Part 8): NEVER silently drop selections
+          // and return a partial booking code as if all intended legs were accepted.
           res.unavailableLegs.push(entry);
-          continue;
+          res.why = `Selection ${i + 1}/${legs.length} unavailable on BangBet (${leg.home} v ${leg.away} — ${leg.market}: ${leg.outcome}): ${r.why}. Aborted to prevent partial booking code.`;
+          res.diagnostics.failureStage = 'incomplete_selection_transfer';
+          abortedUnsafe = true;
+          break;
         }
         // Betslip count confirmation failed or hydrated state mismatch -> unsafe to continue.
         res.failedLegs.push(entry);
@@ -1274,7 +1345,7 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
     res.diagnostics.selectionsAdded = res.added;
     res.diagnostics.actualCombinedOdds = addedLegObjs.length ? Math.round(res.total * 100) / 100 : 0;
 
-    if (!abortedUnsafe && addedLegObjs.length > 0) {
+    if (!abortedUnsafe && addedLegObjs.length === legs.length && addedLegObjs.length > 0) {
       const liveOdds = Math.round(res.total * 100) / 100;
       res.diagnostics.slipCountBeforeShare = await readSlipCount(page);
       if (onProgress) {
@@ -1312,7 +1383,7 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
         if (onProgress) {
           await onProgress(
             'verifying_share_code',
-            `Independently verifying share code ${s.code} (${res.verifiedLegs.length}/${addedLegObjs.length} verified)`,
+            `Independently verifying share code ${s.code} (${res.verifiedLegs.length}/${legs.length} verified)`,
             res.added,
             legs.length,
             res.unavailableLegs.length,
@@ -1320,16 +1391,28 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
             res.verifiedLegs.length
           ).catch(() => {});
         }
-        const ind = await verifyBookingCode(site, s.code, addedLegObjs);
+        const ind = await verifyBookingCode(site, s.code, legs);
         res.diagnostics.independentCheck = ind;
-        res.codeVerifiedIndependently = !!ind.ok;
-        if (ind.ok) {
+        const reconciliation = reconcileTicketIntegrity({
+          intendedLegs: legs,
+          addedLegs: addedLegObjs,
+          independentCheck: ind,
+          targetOdds: (opts && opts.targetOdds) || (req && req.target) || 0,
+          limitReached50: !!(opts && opts.limitReached50),
+        });
+        res.diagnostics.reconciliation = reconciliation;
+        res.reconciliation = reconciliation;
+        res.codeVerifiedIndependently = !!(ind.ok && reconciliation.ok);
+        if (ind.ok && reconciliation.ok) {
           res.ok = true;
+          if (reconciliation.authoritativeOdds > 1) {
+            res.total = reconciliation.authoritativeOdds;
+          }
         } else {
           res.ok = false;
           res.code = '';
-          res.diagnostics.failureStage = 'independent_code_verification';
-          res.why = ind.why || `Independent verification failed for code ${s.code}`;
+          res.diagnostics.failureStage = !ind.ok ? 'independent_code_verification' : 'ticket_reconciliation_failed';
+          res.why = reconciliation.why || ind.why || `Independent verification failed for code ${s.code}`;
         }
       } else {
         res.ok = false;
@@ -1355,6 +1438,7 @@ module.exports = {
   addLeg,
   share,
   verifyBookingCode,
+  reconcileTicketIntegrity,
   openFullBetslip,
   readSlipCount,
   waitForHydratedSlipCount,

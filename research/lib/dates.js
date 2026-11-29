@@ -412,6 +412,11 @@ function resolveDateScope(req = {}, nowMs = Date.now()) {
         startDate = today;
         endDate = addDaysYmd(today, 6);
         break;
+      case 'next30days':
+      case 'all':
+        startDate = today;
+        endDate = addDaysYmd(today, 29);
+        break;
       case 'weekend': {
         if (p.weekday === 0) {
           startDate = today;
@@ -423,10 +428,6 @@ function resolveDateScope(req = {}, nowMs = Date.now()) {
         }
         break;
       }
-      case 'all':
-        startDate = today;
-        endDate = addDaysYmd(today, 29);
-        break;
       default:
         startDate = today;
         endDate = today;
@@ -473,18 +474,30 @@ function resolveDateScope(req = {}, nowMs = Date.now()) {
   };
 }
 
-// Part 5: Determine whether a resolved dateScope activates the expanded 200/100 research pool.
-// Activates for Weekend, custom date ranges spanning > 2 calendar days, or longer multi-day scopes
-// (next3days, next7days, week, all). Does NOT activate for today, tomorrow, single dates, or 2-day ranges.
+// Determine whether a resolved dateScope covers multiple days (200-fixture research scope,
+// strongest 100 initial rotation shortlist) vs single-day (100-fixture research scope,
+// strongest 50 initial rotation shortlist).
+// Activates for any multi-day range (dates.length >= 2), Weekend, next3days, next7days,
+// week, next30days, or all. Does NOT activate for single-day Today, Tomorrow, or single date.
 function isExpandedDateRange(dateScope) {
   if (!dateScope || typeof dateScope !== 'object') return false;
   const sc = String(dateScope.scope || '').toLowerCase();
-  if (sc === 'weekend' || sc === 'next3days' || sc === 'next7days' || sc === 'week' || sc === 'all') {
+  if (sc === 'weekend' || sc === 'next3days' || sc === 'next7days' || sc === 'week' || sc === 'next30days' || sc === 'all') {
     return true;
   }
   const dates = Array.isArray(dateScope.dates) ? dateScope.dates : [];
-  if (dates.length > 2) return true;
+  if (dates.length >= 2) return true;
   return false;
+}
+
+function getPoolLimitsForScope(dateScope) {
+  const multiDay = isExpandedDateRange(dateScope);
+  return {
+    multiDay,
+    discoveryCap: 200,
+    researchScopeLimit: multiDay ? 200 : 100,
+    initialShortlistLimit: multiDay ? 100 : 50,
+  };
 }
 
 module.exports = {
@@ -500,4 +513,5 @@ module.exports = {
   resolveDateScope,
   planBangbetTabs,
   isExpandedDateRange,
+  getPoolLimitsForScope,
 };

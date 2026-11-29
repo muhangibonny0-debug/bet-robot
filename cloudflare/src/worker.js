@@ -10,15 +10,18 @@
 
 const VALID_SPORTS = ['football', 'basketball', 'tennis', 'baseball', 'hockey'];
 const VALID_SCOPES = [
-  'today', 'tomorrow', 'weekend', 'next3days', 'next7days', 'week',
+  'today', 'tomorrow', 'weekend', 'next3days', 'next7days', 'week', 'next30days',
   'next3hours', 'next6hours', 'all', 'date', 'range',
 ];
 const TERMINAL_STATUSES = new Set([
   'done', 'partial', 'booking_failed', 'no_qualifying', 'failed', 'cancelled',
-  'data_limit_reached', 'gateway_disconnected', 'timed_out',
+  'data_limit_reached', 'gateway_disconnected', 'timed_out', 'pool_exhausted',
 ]);
 
 const JOB_TTL_SECONDS = 7 * 24 * 3600; // 7 days auto-cleanup on free KV
+const POOL_TTL_SECONDS = 7 * 24 * 3600;
+const RESERVATION_TTL_MS = 30 * 60 * 1000;
+const KAMPALA_OFFSET_MS = 3 * 60 * 60 * 1000;
 const ACTIVE_KEY = 'meta:active_job';
 const CONFIRMED_USED_KEY = 'meta:confirmed_used_tickets';
 
@@ -135,10 +138,296 @@ async function computeFingerprint(params) {
     target: Number(params.target) || 0,
     count: Number(params.count) || 0,
     markets: Array.isArray(params.markets) ? [...params.markets].sort() : [],
+    freshPool: params.freshPool === true,
   });
   const buf = new TextEncoder().encode(canonical);
   const hash = await crypto.subtle.digest('SHA-256', buf);
   return [...new Uint8Array(hash)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function normTeamStr(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function normalizeFixtureKeys(item) {
+  if (!item || typeof item !== 'object') return [];
+  const keys = [];
+  const fid = Number(item.fixtureId || item.matchId || 0);
+  if (fid > 0) keys.push(`id:${fid}`);
+  const h = normTeamStr(item.home || '');
+  const a = normTeamStr(item.away || '');
+  if (h && a) keys.push(`teams:${h}|${a}`);
+  if (!keys.length && item.fixtureKey) keys.push(String(item.fixtureKey));
+  return keys;
+}
+
+function kampalaYmdWorker(nowMs = Date.now()) {
+  const shifted = new Date(nowMs + KAMPALA_OFFSET_MS);
+  const y = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function addDaysYmdWorker(ymdStr, deltaDays) {
+  const dt = parseYmd(ymdStr);
+  if (!dt) return ymdStr;
+  const next = new Date(dt.getTime() + deltaDays * 86400000);
+  const y = String(next.getUTCFullYear()).padStart(4, '0');
+  const m = String(next.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(next.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function resolveWorkerDateBoundaries(params = {}, nowMs = Date.now()) {
+  const today = kampalaYmdWorker(nowMs);
+  const shifted = new Date(nowMs + KAMPALA_OFFSET_MS);
+  const weekday = shifted.getUTCDay(); // 0=Sun..6=Sat
+  const scope = String(params.scope || 'today').toLowerCase().trim();
+  let startDate = String(params.startDate || '').trim();
+  let endDate = String(params.endDate || '').trim();
+
+  if (!parseYmd(startDate) || !parseYmd(endDate)) {
+    if (scope === 'range' && parseYmd(params.dateFrom)) {
+      startDate = String(params.dateFrom).trim();
+      endDate = parseYmd(params.dateTo) ? String(params.dateTo).trim() : startDate;
+    } else if (scope === 'date' && parseYmd(params.date)) {
+      startDate = String(params.date).trim();
+      endDate = startDate;
+    } else if (scope === 'tomorrow') {
+      startDate = addDaysYmdWorker(today, 1);
+      endDate = startDate;
+    } else if (scope === 'next3days') {
+      startDate = today;
+      endDate = addDaysYmdWorker(today, 2);
+    } else if (scope === 'next7days' || scope === 'week') {
+      startDate = today;
+      endDate = addDaysYmdWorker(today, 6);
+    } else if (scope === 'next30days' || scope === 'all') {
+      startDate = today;
+      endDate = addDaysYmdWorker(today, 29);
+    } else if (scope === 'weekend') {
+      if (weekday === 0) {
+        startDate = today;
+        endDate = today;
+      } else {
+        const toSat = (6 - weekday + 7) % 7;
+        startDate = addDaysYmdWorker(today, toSat);
+        endDate = addDaysYmdWorker(startDate, 1);
+      }
+    } else {
+      startDate = today;
+      endDate = today;
+    }
+  }
+  const sDt = parseYmd(startDate);
+  const eDt = parseYmd(endDate);
+  const spanDays = (sDt && eDt && eDt >= sDt) ? Math.round((eDt - sDt) / 86400000) + 1 : 1;
+  const multiDay = spanDays >= 2 || ['weekend', 'next3days', 'next7days', 'week', 'next30days', 'all'].includes(scope);
+  return {
+    scope,
+    startDate,
+    endDate,
+    spanDays,
+    multiDay,
+    timezone: 'Africa/Kampala',
+    researchScopeLimit: multiDay ? 200 : 100,
+    initialShortlistLimit: multiDay ? 100 : 50,
+  };
+}
+
+export async function computePoolIdentityWorker(params = {}, poolVersion = 1, nowMs = Date.now()) {
+  const bounds = resolveWorkerDateBoundaries(params, nowMs);
+  const sports = Array.isArray(params.sports)
+    ? [...new Set(params.sports.map((s) => String(s || '').toLowerCase().trim()).filter(Boolean))].sort()
+    : [];
+  const markets = Array.isArray(params.markets)
+    ? [...new Set(params.markets.map((m) => String(m || '').toLowerCase().trim()).filter(Boolean))].sort()
+    : [];
+  const version = Math.max(1, Number(poolVersion) || 1);
+  const baseCanonical = JSON.stringify({
+    sports,
+    scope: bounds.scope,
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    timezone: bounds.timezone,
+    researchScopeLimit: bounds.researchScopeLimit,
+    markets,
+  });
+  const buf = new TextEncoder().encode(baseCanonical);
+  const hash = await crypto.subtle.digest('SHA-256', buf);
+  const baseKey = [...new Uint8Array(hash)].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const poolId = `pool_${baseKey}_v${version}`;
+  return {
+    poolId,
+    baseKey,
+    poolVersion: version,
+    identity: {
+      sports,
+      scope: bounds.scope,
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+      timezone: bounds.timezone,
+      researchScopeLimit: bounds.researchScopeLimit,
+      initialShortlistLimit: bounds.initialShortlistLimit,
+      markets,
+      poolVersion: version,
+    },
+  };
+}
+
+function prunePoolReservations(pool, nowMs = Date.now()) {
+  if (!pool || typeof pool !== 'object') return;
+  const resMap = pool.reservations && typeof pool.reservations === 'object' ? pool.reservations : {};
+  const expiredJobs = new Set();
+  for (const [jid, rec] of Object.entries(resMap)) {
+    if (!rec || (Number(rec.expiresAt) || 0) <= nowMs) {
+      expiredJobs.add(jid);
+      delete resMap[jid];
+    }
+  }
+  pool.reservations = resMap;
+  for (const f of (pool.fixtures || [])) {
+    if (f.reservedByJobId && (expiredJobs.has(f.reservedByJobId) || (Number(f.reservedUntil) || 0) <= nowMs)) {
+      f.reservedByJobId = null;
+      f.reservedUntil = 0;
+    }
+  }
+}
+
+function summarizePool(pool, nowMs = Date.now()) {
+  if (!pool || typeof pool !== 'object') return null;
+  prunePoolReservations(pool, nowMs);
+  const fixtures = Array.isArray(pool.fixtures) ? pool.fixtures : [];
+  let usedCount = 0;
+  let reservedCount = 0;
+  let staleCount = 0;
+  let unusedShortlistCount = 0;
+  let unusedOverflowCount = 0;
+  const usedKeys = new Set();
+
+  for (const f of fixtures) {
+    if (f.assigned) {
+      usedCount++;
+      if (f.fixtureKey) usedKeys.add(f.fixtureKey);
+      for (const ak of (f.altKeys || [])) usedKeys.add(ak);
+    } else if (f.reservedByJobId && (Number(f.reservedUntil) || 0) > nowMs) {
+      reservedCount++;
+      if (f.fixtureKey) usedKeys.add(f.fixtureKey);
+      for (const ak of (f.altKeys || [])) usedKeys.add(ak);
+    } else if (!f.eligible || f.stale) {
+      staleCount++;
+    } else if (f.tier === 'shortlist') {
+      unusedShortlistCount++;
+    } else {
+      unusedOverflowCount++;
+    }
+  }
+  for (const t of (pool.tickets || [])) {
+    if (t && t.status === 'finalized') {
+      for (const k of (t.fixtureKeys || [])) usedKeys.add(k);
+    }
+  }
+
+  return {
+    poolId: pool.poolId,
+    baseKey: pool.baseKey,
+    poolVersion: pool.poolVersion || 1,
+    identity: pool.identity || null,
+    researchScopeLimit: pool.researchScopeLimit || (pool.identity && pool.identity.researchScopeLimit) || 100,
+    shortlistLimit: pool.shortlistLimit || (pool.identity && pool.identity.initialShortlistLimit) || 50,
+    expandedShortlistLimit: pool.expandedShortlistLimit || pool.shortlistLimit || 50,
+    shortlistExpansions: pool.shortlistExpansions || 0,
+    totalFixtures: fixtures.length,
+    usedCount,
+    reservedCount,
+    staleCount,
+    unusedShortlistCount,
+    unusedOverflowCount,
+    unusedTotalCount: unusedShortlistCount + unusedOverflowCount,
+    ticketsCount: Array.isArray(pool.tickets) ? pool.tickets.filter((t) => t && t.status === 'finalized').length : 0,
+    exhausted: (unusedShortlistCount + unusedOverflowCount) === 0,
+    usedFixtureKeys: [...usedKeys],
+    updatedAt: pool.updatedAt || pool.createdAt || nowMs,
+  };
+}
+
+function releasePoolJobReservation(pool, jobId, nowMs = Date.now()) {
+  if (!pool || !jobId) return 0;
+  let released = 0;
+  for (const f of (pool.fixtures || [])) {
+    if (f.reservedByJobId === jobId) {
+      f.reservedByJobId = null;
+      f.reservedUntil = 0;
+      released++;
+    }
+  }
+  if (pool.reservations && pool.reservations[jobId]) {
+    delete pool.reservations[jobId];
+  }
+  pool.updatedAt = nowMs;
+  return released;
+}
+
+function finalizePoolTicketInWorker(pool, ticketRec, nowMs = Date.now()) {
+  if (!pool || !ticketRec || !ticketRec.ticketId) return { ok: false, error: 'Missing pool or ticketId.' };
+  prunePoolReservations(pool, nowMs);
+  pool.tickets = Array.isArray(pool.tickets) ? pool.tickets : [];
+  const existing = pool.tickets.find((t) => t && t.ticketId === ticketRec.ticketId);
+  if (existing && existing.status === 'finalized') {
+    releasePoolJobReservation(pool, ticketRec.ticketId, nowMs);
+    return { ok: true, alreadyFinalized: true };
+  }
+  const legs = Array.isArray(ticketRec.legs) ? ticketRec.legs : [];
+  const assignedKeys = [];
+  const conflicts = [];
+  for (const leg of legs) {
+    const keys = normalizeFixtureKeys(leg);
+    if (!keys.length) continue;
+    const f = (pool.fixtures || []).find(
+      (item) => keys.includes(item.fixtureKey) || (Array.isArray(item.altKeys) && keys.some((k) => item.altKeys.includes(k)))
+    );
+    if (f && f.assigned && !(f.ticketIds || []).includes(ticketRec.ticketId)) {
+      conflicts.push({ fixtureKey: f.fixtureKey, existingTicketIds: f.ticketIds });
+    }
+  }
+  if (conflicts.length) {
+    return { ok: false, error: `Duplicate fixture assignment blocked (${conflicts.length} conflict(s)).`, conflicts };
+  }
+  for (const leg of legs) {
+    const keys = normalizeFixtureKeys(leg);
+    for (const k of keys) assignedKeys.push(k);
+    const f = (pool.fixtures || []).find(
+      (item) => keys.includes(item.fixtureKey) || (Array.isArray(item.altKeys) && keys.some((k) => item.altKeys.includes(k)))
+    );
+    if (f) {
+      f.assigned = true;
+      f.reservedByJobId = null;
+      f.reservedUntil = 0;
+      f.ticketIds = Array.isArray(f.ticketIds) ? f.ticketIds : [];
+      if (!f.ticketIds.includes(ticketRec.ticketId)) f.ticketIds.push(ticketRec.ticketId);
+    }
+  }
+  if (pool.reservations && pool.reservations[ticketRec.ticketId]) {
+    delete pool.reservations[ticketRec.ticketId];
+  }
+  pool.tickets.push({
+    ticketId: ticketRec.ticketId,
+    bookingCode: String(ticketRec.bookingCode || '').trim(),
+    status: 'finalized',
+    combinedOdds: Number(ticketRec.combinedOdds) || 0,
+    targetOdds: Number(ticketRec.targetOdds) || 0,
+    legsCount: legs.length,
+    finalizedAt: nowMs,
+    fixtureKeys: [...new Set(assignedKeys)],
+  });
+  pool.updatedAt = nowMs;
+  return { ok: true, alreadyFinalized: false, assignedCount: legs.length };
 }
 
 function ghHeaders(env) {
@@ -235,7 +524,9 @@ async function cancelGitHubRun(env, runId, fetchFn = fetch) {
 
 // Independently verify completion claims from a runner before storing `status: 'done'`.
 // A GitHub workflow finishing successfully does NOT mean research succeeded.
-export function verifyRunnerCompletion(incomingStatus, payload) {
+// Process exit, research completion, selection completion, ticket transfer, and bookmaker
+// slip verification are strictly separated.
+export function verifyRunnerCompletion(incomingStatus, payload, existingJob = null) {
   if (incomingStatus !== 'done') {
     return { status: incomingStatus, verified: true, note: '' };
   }
@@ -263,6 +554,40 @@ export function verifyRunnerCompletion(incomingStatus, payload) {
       status: 'booking_failed',
       verified: false,
       note: 'Coordinator rejected unverified completion: booking code failed independent verification.',
+    };
+  }
+  if (booking.added != null && Number(booking.added) !== legs.length) {
+    return {
+      status: 'booking_failed',
+      verified: false,
+      note: `Coordinator rejected partial betslip: loaded ${booking.added}/${legs.length} legs.`,
+    };
+  }
+  if (Array.isArray(booking.unavailableLegs) && booking.unavailableLegs.length > 0) {
+    return {
+      status: 'booking_failed',
+      verified: false,
+      note: `Coordinator rejected incomplete betslip: ${booking.unavailableLegs.length} unavailable leg(s).`,
+    };
+  }
+  if (booking.reconciliation && booking.reconciliation.ok === false) {
+    return {
+      status: 'booking_failed',
+      verified: false,
+      note: `Coordinator rejected failed slip reconciliation: ${booking.reconciliation.reason || 'identity/odds mismatch'}.`,
+    };
+  }
+  const reqTarget = Number(
+    (payload && payload.request && payload.request.target) ||
+    (existingJob && existingJob.request && existingJob.request.target) ||
+    0
+  );
+  const verifiedTotal = Number(booking.total || ticket.total || 0);
+  if (reqTarget > 1 && ticket.limitReached50 !== true && verifiedTotal > 0 && verifiedTotal + 1e-6 < reqTarget) {
+    return {
+      status: 'booking_failed',
+      verified: false,
+      note: `Coordinator rejected slip below requested target odds (${verifiedTotal.toFixed(2)} < ${reqTarget.toFixed(2)}).`,
     };
   }
   return { status: 'done', verified: true, note: '' };
@@ -309,6 +634,13 @@ async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
       job.stage = 'Runner stopped before verified completion';
       job.updated = nowMs;
       await writeJsonKv(kv, `job:${job.id}`, job);
+      if (job.poolId) {
+        const pool = await readJsonKv(kv, `pool:${job.poolId}`);
+        if (pool) {
+          releasePoolJobReservation(pool, job.id, nowMs);
+          await writeJsonKv(kv, `pool:${job.poolId}`, pool, POOL_TTL_SECONDS);
+        }
+      }
       await kv.delete(ACTIVE_KEY);
       return null;
     }
@@ -322,6 +654,13 @@ async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
     job.stage = 'Timed out — no runner heartbeat';
     job.updated = nowMs;
     await writeJsonKv(kv, `job:${job.id}`, job);
+    if (job.poolId) {
+      const pool = await readJsonKv(kv, `pool:${job.poolId}`);
+      if (pool) {
+        releasePoolJobReservation(pool, job.id, nowMs);
+        await writeJsonKv(kv, `pool:${job.poolId}`, pool, POOL_TTL_SECONDS);
+      }
+    }
     await kv.delete(ACTIVE_KEY);
     return null;
   }
@@ -383,13 +722,75 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     }
 
     const incomingStatus = String(payload.status || existing.status || 'running');
-    const verified = verifyRunnerCompletion(incomingStatus, payload);
+    const verified = verifyRunnerCompletion(incomingStatus, payload, existing);
     const finalStatus = existing.status === 'cancelled' ? 'cancelled' : verified.status;
+
+    // Persist pool snapshot if runner included one, and handle verified finalization / release
+    const effectivePoolId = sanitizeId(payload.poolId || existing.poolId || '');
+    let poolSummary = payload.poolSummary || existing.poolSummary || null;
+    if (effectivePoolId && payload.poolSnapshot && typeof payload.poolSnapshot === 'object') {
+      const incomingPool = payload.poolSnapshot;
+      const existingPool = await readJsonKv(kv, `pool:${effectivePoolId}`);
+      if (existingPool && Array.isArray(existingPool.tickets) && existingPool.tickets.length) {
+        // Preserve already-finalized tickets and assignments when merging a pool snapshot
+        const assignedByKey = new Map();
+        for (const ef of (existingPool.fixtures || [])) {
+          if (ef && ef.assigned) assignedByKey.set(ef.fixtureKey, ef.ticketIds || []);
+        }
+        for (const nf of (incomingPool.fixtures || [])) {
+          if (nf && assignedByKey.has(nf.fixtureKey)) {
+            nf.assigned = true;
+            nf.ticketIds = [...new Set([...(nf.ticketIds || []), ...assignedByKey.get(nf.fixtureKey)])];
+          }
+        }
+        incomingPool.tickets = existingPool.tickets;
+      }
+      incomingPool.updatedAt = nowMs;
+      await writeJsonKv(kv, `pool:${effectivePoolId}`, incomingPool, POOL_TTL_SECONDS);
+      if (incomingPool.baseKey) {
+        await writeJsonKv(kv, `pool_latest:${incomingPool.baseKey}`, {
+          poolId: effectivePoolId,
+          poolVersion: incomingPool.poolVersion || 1,
+          updatedAt: nowMs,
+        }, POOL_TTL_SECONDS);
+      }
+      poolSummary = summarizePool(incomingPool, nowMs);
+    }
+
+    if (effectivePoolId && TERMINAL_STATUSES.has(finalStatus)) {
+      const pool = await readJsonKv(kv, `pool:${effectivePoolId}`);
+      if (pool) {
+        if (finalStatus === 'done' && verified.verified && payload.ticket && Array.isArray(payload.ticket.legs)) {
+          const finRes = finalizePoolTicketInWorker(pool, {
+            ticketId: id,
+            bookingCode: (payload.booking && payload.booking.code) || '',
+            combinedOdds: (payload.booking && payload.booking.total) || payload.ticket.total || 0,
+            targetOdds: (payload.request && payload.request.target) || (existing.request && existing.request.target) || 0,
+            legs: payload.ticket.legs,
+          }, nowMs);
+          if (!finRes.ok) {
+            // Prevent duplicate fixture assignment across finalized tickets
+            verified.verified = false;
+            verified.note = finRes.error || 'Duplicate fixture assignment detected.';
+          }
+        } else {
+          // Failed / incomplete / cancelled / booking_failed / timed_out NEVER permanently consumes fixtures
+          releasePoolJobReservation(pool, id, nowMs);
+        }
+        await writeJsonKv(kv, `pool:${effectivePoolId}`, pool, POOL_TTL_SECONDS);
+        poolSummary = summarizePool(pool, nowMs);
+      }
+    }
+
+    const sanitizedPayload = { ...payload };
+    delete sanitizedPayload.poolSnapshot; // Stored separately under pool:<poolId> to keep job record lean
 
     const merged = {
       ...existing,
-      ...payload,
+      ...sanitizedPayload,
       id,
+      ...(effectivePoolId ? { poolId: effectivePoolId } : {}),
+      ...(poolSummary ? { poolSummary } : {}),
       status: finalStatus,
       backendMode: 'cloudflare_github_actions',
       updated: nowMs,
@@ -420,9 +821,109 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       ok: true,
       id,
       status: finalStatus,
+      coordinatorVerifiedCompletion: verified.verified,
       cancelRequested: merged.status === 'cancelled',
       pendingTarget: merged.pendingTarget || null,
+      ...(poolSummary ? { poolSummary } : {}),
     });
+  }
+
+  // Runner Pool Ledger Endpoints (authenticated via RUNNER_CALLBACK_TOKEN)
+  const mPoolAction = /^\/pools\/([a-zA-Z0-9_-]+)\/(sync|reserve|finalize|release)$/.exec(pathname);
+  if (request.method === 'POST' && mPoolAction) {
+    if (!isRunnerAuthorized(request, env)) {
+      return json({ ok: false, error: 'Unauthorized runner callback token.' }, 401);
+    }
+    const poolId = sanitizeId(mPoolAction[1]);
+    const action = mPoolAction[2];
+    let body = {};
+    try {
+      body = await request.json();
+    } catch (_) {
+      return json({ ok: false, error: 'Invalid JSON body.' }, 400);
+    }
+
+    if (action === 'sync') {
+      const incoming = body && body.pool;
+      if (!incoming || typeof incoming !== 'object') {
+        return json({ ok: false, error: 'Missing pool snapshot.' }, 400);
+      }
+      incoming.poolId = poolId;
+      incoming.updatedAt = nowMs;
+      await writeJsonKv(kv, `pool:${poolId}`, incoming, POOL_TTL_SECONDS);
+      if (incoming.baseKey) {
+        await writeJsonKv(kv, `pool_latest:${incoming.baseKey}`, {
+          poolId,
+          poolVersion: incoming.poolVersion || 1,
+          updatedAt: nowMs,
+        }, POOL_TTL_SECONDS);
+      }
+      return json({ ok: true, poolId, summary: summarizePool(incoming, nowMs) });
+    }
+
+    const pool = await readJsonKv(kv, `pool:${poolId}`);
+    if (!pool) return json({ ok: false, error: 'Pool not found.' }, 404);
+    prunePoolReservations(pool, nowMs);
+
+    if (action === 'reserve') {
+      const jobId = sanitizeId(body.jobId);
+      const reqKeys = Array.isArray(body.fixtureKeys) ? body.fixtureKeys.map((k) => String(k || '').trim()).filter(Boolean) : [];
+      if (!jobId || !reqKeys.length) return json({ ok: false, error: 'Missing jobId or fixtureKeys.' }, 400);
+      const conflicts = [];
+      const toReserve = [];
+      for (const rk of reqKeys) {
+        const f = (pool.fixtures || []).find(
+          (item) => item.fixtureKey === rk || (Array.isArray(item.altKeys) && item.altKeys.includes(rk))
+        );
+        if (!f) continue;
+        if (f.assigned) {
+          conflicts.push({ fixtureKey: f.fixtureKey, reason: 'already_assigned', ticketIds: f.ticketIds || [] });
+        } else if (f.reservedByJobId && f.reservedByJobId !== jobId && (Number(f.reservedUntil) || 0) > nowMs) {
+          conflicts.push({ fixtureKey: f.fixtureKey, reason: 'reserved_by_other_job', jobId: f.reservedByJobId });
+        } else {
+          toReserve.push(f);
+        }
+      }
+      if (conflicts.length) {
+        return json({ ok: false, error: 'Fixture reservation conflict.', conflicts }, 409);
+      }
+      const expiresAt = nowMs + RESERVATION_TTL_MS;
+      const reservedKeys = [];
+      for (const f of toReserve) {
+        f.reservedByJobId = jobId;
+        f.reservedUntil = expiresAt;
+        reservedKeys.push(f.fixtureKey);
+      }
+      pool.reservations = pool.reservations || {};
+      pool.reservations[jobId] = { jobId, fixtureKeys: reservedKeys, reservedAt: nowMs, expiresAt };
+      pool.updatedAt = nowMs;
+      await writeJsonKv(kv, `pool:${poolId}`, pool, POOL_TTL_SECONDS);
+      return json({ ok: true, poolId, jobId, reservedKeys, expiresAt });
+    }
+
+    if (action === 'finalize') {
+      const fin = finalizePoolTicketInWorker(pool, body, nowMs);
+      if (!fin.ok) return json({ ok: false, error: fin.error, conflicts: fin.conflicts || [] }, 409);
+      await writeJsonKv(kv, `pool:${poolId}`, pool, POOL_TTL_SECONDS);
+      return json({ ok: true, poolId, ...fin, summary: summarizePool(pool, nowMs) });
+    }
+
+    if (action === 'release') {
+      const jobId = sanitizeId(body.jobId);
+      const releasedCount = releasePoolJobReservation(pool, jobId, nowMs);
+      await writeJsonKv(kv, `pool:${poolId}`, pool, POOL_TTL_SECONDS);
+      return json({ ok: true, poolId, jobId, releasedCount });
+    }
+  }
+
+  // Runner Pool Read Endpoint (lets runner retrieve full existing pool for fast subsequent-ticket rotation)
+  const mRunnerPoolGet = /^\/pools\/([a-zA-Z0-9_-]+)$/.exec(pathname);
+  if (request.method === 'GET' && mRunnerPoolGet && isRunnerAuthorized(request, env)) {
+    const poolId = sanitizeId(mRunnerPoolGet[1]);
+    const pool = await readJsonKv(kv, `pool:${poolId}`);
+    if (!pool) return json({ ok: false, error: 'Pool not found.' }, 404);
+    prunePoolReservations(pool, nowMs);
+    return json({ ok: true, pool, summary: summarizePool(pool, nowMs) });
   }
 
   const mControl = /^\/jobs\/([a-zA-Z0-9_-]+)\/control$/.exec(pathname);
@@ -534,6 +1035,48 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       params.usedSelections = [...clientUsed, ...sharedUsed].slice(0, 120).map(compactSelection);
     }
 
+    // Resolve persistent research pool identity (reusing active pool for consecutive distinct tickets,
+    // or starting a new versioned pool when freshPool: true while keeping old pool ledger intact).
+    const freshPool = params.freshPool === true;
+    const basePoolInfo = await computePoolIdentityWorker(params, 1, nowMs);
+    const latestPointer = await readJsonKv(kv, `pool_latest:${basePoolInfo.baseKey}`);
+    let resolvedPoolInfo = basePoolInfo;
+    let existingPool = null;
+
+    if (freshPool && latestPointer && latestPointer.poolVersion) {
+      resolvedPoolInfo = await computePoolIdentityWorker(params, Number(latestPointer.poolVersion) + 1, nowMs);
+    } else if (latestPointer && latestPointer.poolId) {
+      const candidatePool = await readJsonKv(kv, `pool:${latestPointer.poolId}`);
+      if (candidatePool && Array.isArray(candidatePool.fixtures)) {
+        existingPool = candidatePool;
+        resolvedPoolInfo = {
+          poolId: candidatePool.poolId,
+          baseKey: candidatePool.baseKey || basePoolInfo.baseKey,
+          poolVersion: candidatePool.poolVersion || latestPointer.poolVersion || 1,
+          identity: candidatePool.identity || basePoolInfo.identity,
+        };
+      }
+    }
+
+    const existingPoolSummary = existingPool ? summarizePool(existingPool, nowMs) : null;
+    params.poolId = resolvedPoolInfo.poolId;
+    params.poolVersion = resolvedPoolInfo.poolVersion;
+    if (existingPoolSummary) {
+      params.excludedFixtureKeys = existingPoolSummary.usedFixtureKeys;
+      params.poolContext = {
+        reusedExistingPool: true,
+        poolId: existingPoolSummary.poolId,
+        poolVersion: existingPoolSummary.poolVersion,
+        totalFixtures: existingPoolSummary.totalFixtures,
+        usedCount: existingPoolSummary.usedCount,
+        unusedShortlistCount: existingPoolSummary.unusedShortlistCount,
+        unusedOverflowCount: existingPoolSummary.unusedOverflowCount,
+        unusedTotalCount: existingPoolSummary.unusedTotalCount,
+        shortlistLimit: existingPoolSummary.shortlistLimit,
+        ticketsCount: existingPoolSummary.ticketsCount,
+      };
+    }
+
     // Ensure cloud runner does NOT require phone gateway unless explicitly requested
     if (params.usePhoneGateway == null) params.usePhoneGateway = false;
 
@@ -553,8 +1096,13 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     const jobRecord = {
       id,
+      poolId: resolvedPoolInfo.poolId,
+      poolVersion: resolvedPoolInfo.poolVersion,
+      poolSummary: existingPoolSummary,
       status: 'queued',
-      stage: 'Queued: GitHub Actions runner starting...',
+      stage: existingPoolSummary
+        ? `Queued: Generating next distinct ticket from pool (${existingPoolSummary.unusedTotalCount} unused fixtures remaining)...`
+        : 'Queued: GitHub Actions runner starting...',
       started: nowMs,
       updated: nowMs,
       fingerprint: fp,
@@ -563,13 +1111,19 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       githubRun: ghRun,
       progress: {
         stageKey: 'queued',
-        stageLabel: 'Queued: GitHub Actions runner starting...',
+        stageLabel: existingPoolSummary
+          ? `Queued: Generating next distinct ticket from pool (${existingPoolSummary.unusedTotalCount} unused remaining)...`
+          : 'Queued: GitHub Actions runner starting...',
         percent: null,
         elapsedSec: 0,
         estimatedRemainingSec: null,
         targetOdds: Number(params.target) || 0,
         targetLocked: false,
         targetEditable: true,
+        poolId: resolvedPoolInfo.poolId,
+        poolFixturesTotal: existingPoolSummary ? existingPoolSummary.totalFixtures : 0,
+        poolFixturesUsed: existingPoolSummary ? existingPoolSummary.usedCount : 0,
+        poolFixturesRemaining: existingPoolSummary ? existingPoolSummary.unusedTotalCount : 0,
       },
       counts: {},
       ticket: null,
@@ -583,6 +1137,10 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     return json({
       ok: true,
       id,
+      poolId: resolvedPoolInfo.poolId,
+      poolVersion: resolvedPoolInfo.poolVersion,
+      poolReused: Boolean(existingPoolSummary),
+      poolSummary: existingPoolSummary,
       status: 'queued',
       backendMode: 'cloudflare_github_actions',
       githubRun: ghRun,
@@ -657,6 +1215,13 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     job.stage = 'Cancelled by user.';
     job.updated = nowMs;
     await writeJsonKv(kv, `job:${id}`, job);
+    if (job.poolId) {
+      const pool = await readJsonKv(kv, `pool:${job.poolId}`);
+      if (pool) {
+        releasePoolJobReservation(pool, id, nowMs);
+        await writeJsonKv(kv, `pool:${job.poolId}`, pool, POOL_TTL_SECONDS);
+      }
+    }
     const active = await readJsonKv(kv, ACTIVE_KEY);
     if (active && active.id === id) {
       await kv.delete(ACTIVE_KEY);
@@ -666,6 +1231,43 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       ghCancelled = await cancelGitHubRun(env, job.githubRun.runId, fetchFn);
     }
     return json({ ok: true, id, cancelled: true, githubRunCancelled: ghCancelled });
+  }
+
+  // GET /pools/status — query active research pool status for a sport/date scope
+  if (request.method === 'GET' && pathname === '/pools/status') {
+    const sportsParam = String(url.searchParams.get('sports') || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const scopeParam = String(url.searchParams.get('scope') || 'today').trim().toLowerCase();
+    const params = {
+      sports: sportsParam,
+      scope: scopeParam,
+      date: url.searchParams.get('date') || '',
+      dateFrom: url.searchParams.get('dateFrom') || '',
+      dateTo: url.searchParams.get('dateTo') || '',
+    };
+    const baseInfo = await computePoolIdentityWorker(params, 1, nowMs);
+    const ptr = await readJsonKv(kv, `pool_latest:${baseInfo.baseKey}`);
+    if (!ptr || !ptr.poolId) {
+      return json({ ok: true, exists: false, poolId: baseInfo.poolId, identity: baseInfo.identity, summary: null });
+    }
+    const pool = await readJsonKv(kv, `pool:${ptr.poolId}`);
+    if (!pool) {
+      return json({ ok: true, exists: false, poolId: baseInfo.poolId, identity: baseInfo.identity, summary: null });
+    }
+    return json({ ok: true, exists: true, poolId: pool.poolId, summary: summarizePool(pool, nowMs) });
+  }
+
+  // GET /pools/:poolId — client read of a specific pool's rotation summary & ticket ledger
+  const mClientPoolGet = /^\/pools\/([a-zA-Z0-9_-]+)$/.exec(pathname);
+  if (request.method === 'GET' && mClientPoolGet) {
+    const poolId = sanitizeId(mClientPoolGet[1]);
+    const pool = await readJsonKv(kv, `pool:${poolId}`);
+    if (!pool) return json({ ok: false, error: 'Pool not found.' }, 404);
+    return json({
+      ok: true,
+      poolId: pool.poolId,
+      summary: summarizePool(pool, nowMs),
+      tickets: Array.isArray(pool.tickets) ? pool.tickets : [],
+    });
   }
 
   // GET /tickets/confirmed-used

@@ -226,12 +226,19 @@ function selectStrongestCandidatePool(cands, maxRetained = 100) {
 function build(cands, req = {}, opts = {}) {
   const onCheckpoint = typeof opts.onCheckpoint === 'function' ? opts.onCheckpoint : null;
   const usedCtx = buildUsedHistoryContext(req.usedSelections);
+  const excludedFixtureKeySet = new Set(
+    Array.isArray(req.excludedFixtureKeys)
+      ? req.excludedFixtureKeys.map((k) => String(k || '').trim()).filter(Boolean)
+      : []
+  );
+  const strictDistinctFixtures = req.strictDistinctFixtures === true || excludedFixtureKeySet.size > 0;
   const target = Number(req.target) || 0;
 
   // Filter strictly for statistically qualifying candidates (never force weak picks).
   const validCands = [];
   const seenCandKey = new Set();
   let excludedExactRepeats = 0;
+  let excludedUsedPoolFixtures = 0;
 
   for (const c of cands || []) {
     if (!c || !c.evKey) continue;
@@ -239,6 +246,13 @@ function build(cands, req = {}, opts = {}) {
     if (c.p < (CFG.minProb[c.sport] || 0.5) || c.odds < CFG.minOdds || c.odds >= CFG.maxOdds) continue;
     // Reject any high-odds candidate (>= 5.00) that failed independent second verification
     if (c.odds >= 5.0 && c.highOddsVerification && c.highOddsVerification.verified === false) continue;
+
+    // Distinct-ticket pool rotation: strictly exclude ANY fixture already assigned to a finalized
+    // ticket (or actively reserved) in the current research pool.
+    if (strictDistinctFixtures && fixtureIdentityKeys(c).some((k) => excludedFixtureKeySet.has(k))) {
+      excludedUsedPoolFixtures++;
+      continue;
+    }
 
     // Part 10: Strictly exclude exact (fixture, market, outcome, line) combinations from confirmed-used tickets
     // checking BOTH fixtureId and normalized team-pair keys!
@@ -572,15 +586,19 @@ function build(cands, req = {}, opts = {}) {
   };
 
   const diversification = {
-    applied: usedCtx.active,
+    applied: usedCtx.active || strictDistinctFixtures,
+    strictDistinctFixtures,
     confirmedUsedSelectionsCount: usedCtx.confirmedSelectionCount,
     excludedExactRepeats,
+    excludedUsedPoolFixtures,
     freshFixturesCount,
     reusedFixturesDifferentMarketCount,
     marketTypesUsed,
-    limitationNote: (usedCtx.active && !targetReached && excludedExactRepeats > 0)
-      ? `Diversification excluded ${excludedExactRepeats} selection(s) from confirmed-used tickets; remaining qualifying alternatives reached ${total.toFixed(2)} odds.`
-      : '',
+    limitationNote: (strictDistinctFixtures && !targetReached && excludedUsedPoolFixtures > 0)
+      ? `Pool rotation excluded ${excludedUsedPoolFixtures} candidate(s) from fixtures already used in finalized tickets; remaining unused fixtures reached ${total.toFixed(2)} odds.`
+      : ((usedCtx.active && !targetReached && excludedExactRepeats > 0)
+        ? `Diversification excluded ${excludedExactRepeats} selection(s) from confirmed-used tickets; remaining qualifying alternatives reached ${total.toFixed(2)} odds.`
+        : ''),
   };
 
   return {

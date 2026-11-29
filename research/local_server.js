@@ -8,11 +8,13 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { spawn } = require('child_process');
+const poolLedger = require('./lib/pool_ledger');
 
 const PORT = Number(process.env.BETROBOT_LOCAL_PORT || 8787);
 const HOST = process.env.BETROBOT_LOCAL_HOST || '0.0.0.0';
 const STATE_DIR = path.join(__dirname, 'out', 'local_jobs');
 fs.mkdirSync(STATE_DIR, { recursive: true });
+const POOL_STORE = new poolLedger.FilePoolStore(path.join(STATE_DIR, 'pools'));
 const CONFIRMED_USED_FILE = path.join(STATE_DIR, 'confirmed_used_tickets.json');
 
 function loadConfirmedUsedStore() {
@@ -284,6 +286,40 @@ const server = http.createServer(async (req, res) => {
       } catch (_) {}
     }
     return json(res, 200, { ok: true, cancelled: true });
+  }
+
+  if (req.method === 'GET' && u.pathname === '/pools/status') {
+    const sports = String(u.searchParams.get('sports') || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const scope = String(u.searchParams.get('scope') || 'today').trim().toLowerCase();
+    const params = {
+      sports,
+      scope,
+      date: u.searchParams.get('date') || '',
+      dateFrom: u.searchParams.get('dateFrom') || '',
+      dateTo: u.searchParams.get('dateTo') || '',
+    };
+    const existing = POOL_STORE.getLatestPoolForRequest(params);
+    if (!existing) {
+      const idInfo = poolLedger.computePoolIdentity(params);
+      return json(res, 200, { ok: true, exists: false, poolId: idInfo.poolId, summary: null });
+    }
+    const slice = poolLedger.getAvailablePoolSlice(existing, Date.now());
+    return json(res, 200, {
+      ok: true,
+      exists: true,
+      poolId: existing.poolId,
+      summary: {
+        poolId: existing.poolId,
+        poolVersion: existing.poolVersion || 1,
+        totalFixtures: slice.totalFixtures,
+        usedCount: slice.usedCount,
+        unusedShortlistCount: slice.unusedShortlist.length,
+        unusedOverflowCount: slice.unusedOverflow.length,
+        unusedTotalCount: slice.unusedTotalCount,
+        exhausted: slice.exhausted,
+        ticketsCount: (existing.tickets || []).filter((t) => t && t.status === 'finalized').length,
+      },
+    });
   }
 
   if (req.method === 'GET' && u.pathname === '/tickets/confirmed-used') {

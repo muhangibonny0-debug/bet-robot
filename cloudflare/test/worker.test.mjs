@@ -208,3 +208,169 @@ test('Cloudflare Worker: shares confirmed-used tickets across phones', async () 
   assert.equal(data.count, 1);
   assert.equal(data.tickets[0].bookingCode, 'ABC123');
 });
+
+test('Cloudflare Worker: verifyRunnerCompletion strictly rejects partial slips, failed reconciliation, and below-target odds', () => {
+  // Partial slip (added 10 of 12 legs)
+  const partial = verifyRunnerCompletion('done', {
+    request: { target: 100 },
+    ticket: { legs: Array.from({ length: 12 }, (_, i) => ({ fixtureId: i + 1, home: `H${i}`, away: `A${i}` })), total: 103.9 },
+    booking: { ok: true, code: 'PART1', added: 10, total: 19.35, codeVerifiedIndependently: true },
+  });
+  assert.equal(partial.verified, false);
+  assert.equal(partial.status, 'booking_failed');
+
+  // Failed reconciliation
+  const badRecon = verifyRunnerCompletion('done', {
+    request: { target: 10 },
+    ticket: { legs: [{ fixtureId: 1, home: 'A', away: 'B' }], total: 11 },
+    booking: { ok: true, code: 'REC1', added: 1, total: 11, reconciliation: { ok: false, reason: 'wrong line' } },
+  });
+  assert.equal(badRecon.verified, false);
+  assert.equal(badRecon.status, 'booking_failed');
+
+  // Verified odds below requested target
+  const belowTarget = verifyRunnerCompletion('done', {
+    request: { target: 100 },
+    ticket: { legs: [{ fixtureId: 1, home: 'A', away: 'B' }], total: 102, limitReached50: false },
+    booking: { ok: true, code: 'LOW1', added: 1, total: 85.4, reconciliation: { ok: true } },
+  });
+  assert.equal(belowTarget.verified, false);
+  assert.equal(belowTarget.status, 'booking_failed');
+});
+
+test('Cloudflare Worker: persistent pool rotation reuses pool for consecutive distinct tickets, blocks concurrent reservation conflicts, releases on failure, and supports freshPool versioning', async () => {
+  const kv = createMemoryKv();
+  const env = makeEnv(kv);
+  let now = Date.UTC(2026, 10, 29, 10, 0, 0);
+  const dispatches = [];
+  const mockFetch = async (url, init) => {
+    if (String(url).includes('/dispatches')) {
+      dispatches.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    }
+    if (String(url).includes('/runs?event=workflow_dispatch')) {
+      return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  // 1) Start Ticket 1 -> creates pool v1
+  const r1 = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_t1', params: { sports: ['football'], scope: 'today', target: 5 } }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(r1.status, 202);
+  const j1 = await r1.json();
+  assert.equal(j1.poolReused, false);
+  const poolId = j1.poolId;
+  assert.match(poolId, /_v1$/);
+
+  // Runner syncs pool with 3 fixtures
+  const poolSnap = {
+    poolId,
+    baseKey: poolId.replace(/^pool_/, '').replace(/_v1$/, ''),
+    poolVersion: 1,
+    shortlistLimit: 50,
+    researchScopeLimit: 100,
+    fixtures: [
+      { fixtureKey: 'id:101', fixtureId: 101, altKeys: ['id:101', 'teams:arsenal|chelsea'], home: 'Arsenal', away: 'Chelsea', tier: 'shortlist', eligible: true, assigned: false, ticketIds: [], stale: false },
+      { fixtureKey: 'id:102', fixtureId: 102, altKeys: ['id:102', 'teams:liverpool|everton'], home: 'Liverpool', away: 'Everton', tier: 'shortlist', eligible: true, assigned: false, ticketIds: [], stale: false },
+      { fixtureKey: 'id:103', fixtureId: 103, altKeys: ['id:103', 'teams:city|united'], home: 'City', away: 'United', tier: 'shortlist', eligible: true, assigned: false, ticketIds: [], stale: false },
+    ],
+    tickets: [],
+    reservations: {},
+  };
+  const syncRes = await handleRequest(new Request(`https://worker.test/pools/${poolId}/sync`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pool: poolSnap }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(syncRes.status, 200);
+
+  // Runner reserves id:101 for job_t1 -> concurrent job_other gets 409!
+  const rsv1 = await handleRequest(new Request(`https://worker.test/pools/${poolId}/reserve`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: 'job_t1', fixtureKeys: ['id:101'] }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(rsv1.status, 200);
+
+  const rsvConflict = await handleRequest(new Request(`https://worker.test/pools/${poolId}/reserve`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: 'job_other', fixtureKeys: ['id:101'] }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(rsvConflict.status, 409);
+
+  // Runner completes job_t1 with verified booking -> id:101 becomes permanently assigned
+  const doneRes = await handleRequest(new Request('https://worker.test/jobs/job_t1/progress', {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: 'done',
+      poolId,
+      request: { target: 5 },
+      ticket: { total: 5.5, legs: [{ fixtureId: 101, home: 'Arsenal', away: 'Chelsea', odds: 5.5 }] },
+      booking: { ok: true, code: 'T1CODE', added: 1, total: 5.5, codeVerifiedIndependently: true, reconciliation: { ok: true } },
+    }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 5000 });
+  assert.equal(doneRes.status, 200);
+  const doneData = await doneRes.json();
+  assert.equal(doneData.status, 'done');
+  assert.equal(doneData.poolSummary.usedCount, 1);
+  assert.equal(doneData.poolSummary.unusedTotalCount, 2);
+
+  // 2) Client queries GET /pools/status -> sees 1 used, 2 remaining
+  const stRes = await handleRequest(new Request('https://worker.test/pools/status?sports=football&scope=today', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => now + 6000 });
+  assert.equal(stRes.status, 200);
+  const stData = await stRes.json();
+  assert.equal(stData.exists, true);
+  assert.equal(stData.summary.usedCount, 1);
+  assert.equal(stData.summary.unusedTotalCount, 2);
+
+  // 3) Start Ticket 2 (same scope, different target 10) -> REUSES pool v1 and passes excludedFixtureKeys!
+  const r2 = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_t2', params: { sports: ['football'], scope: 'today', target: 10 } }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 7000 });
+  assert.equal(r2.status, 202);
+  const j2 = await r2.json();
+  assert.equal(j2.poolReused, true);
+  assert.equal(j2.poolId, poolId);
+  const dispatched2 = JSON.parse(dispatches[1].inputs.job);
+  assert.ok(dispatched2.params.excludedFixtureKeys.includes('id:101'));
+
+  // Ticket 2 fails booking -> releases reservation without consuming id:102
+  await handleRequest(new Request(`https://worker.test/pools/${poolId}/reserve`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: 'job_t2', fixtureKeys: ['id:102'] }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 8000 });
+  await handleRequest(new Request('https://worker.test/jobs/job_t2/progress', {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'booking_failed', poolId, error: 'Slip failed' }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 9000 });
+
+  const stAfterFail = await (await handleRequest(new Request('https://worker.test/pools/status?sports=football&scope=today', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => now + 10000 })).json();
+  assert.equal(stAfterFail.summary.usedCount, 1);
+  assert.equal(stAfterFail.summary.reservedCount, 0);
+  assert.equal(stAfterFail.summary.unusedTotalCount, 2);
+
+  // 4) Start fresh pool -> creates v2 while preserving v1 ledger
+  const rFresh = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_fresh', params: { sports: ['football'], scope: 'today', target: 10, freshPool: true } }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 11000 });
+  assert.equal(rFresh.status, 202);
+  const jFresh = await rFresh.json();
+  assert.equal(jFresh.poolReused, false);
+  assert.match(jFresh.poolId, /_v2$/);
+});

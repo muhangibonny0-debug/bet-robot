@@ -2121,11 +2121,12 @@ test('Booking uses approved_markets.js: prevents market substitution, safely ski
   ];
   try {
     const res = await book(fakeSite, legs, Date.now() + 60000);
-    assert.equal(res.added, 1, 'must safely continue and add Leg 2 when Leg 1 is unavailable');
+    assert.equal(res.ok, false, 'must fail safely when an intended leg is unavailable (no partial booking code)');
+    assert.equal(res.code, '', 'must not emit a booking code when a leg is missing');
+    assert.equal(res.added, 0, 'must abort immediately on unavailable leg to prevent partial ticket transfer');
     assert.equal(res.unavailableLegs.length, 1);
     assert.equal(res.unavailableLegs[0].approvedMarketId, 'match_result_1x2_2up');
-    assert.equal(res.failedLegs.length, 0);
-    assert.equal(res.verifiedLegs.length, 1);
+    assert.equal(res.diagnostics.failureStage, 'incomplete_selection_transfer');
   } finally {
     exMod.markets = origMarkets;
   }
@@ -2509,11 +2510,11 @@ test('Part 5: Expanded 200/100 long-range pool activates ONLY for Weekend / >2-d
   assert.equal(EXPANDED_MAX_FIXTURES_TO_CHECK, 200);
   assert.equal(EXPANDED_MAX_RANKED_CANDIDATES, 100);
 
-  // Short ranges MUST NOT activate expanded mode
+  // Single-day ranges use 100-fixture research / 50 shortlist; multi-day (>= 2 days) use 200 / 100
   assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'today' })), false);
   assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'tomorrow' })), false);
   assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'date', date: '2026-11-28' })), false);
-  assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'range', dateFrom: '2026-11-27', dateTo: '2026-11-28' })), false);
+  assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'range', dateFrom: '2026-11-27', dateTo: '2026-11-28' })), true);
 
   // Weekend and >2-day ranges MUST activate expanded mode
   assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'weekend' })), true);

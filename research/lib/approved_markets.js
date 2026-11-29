@@ -729,19 +729,28 @@ function matchApprovedMarket(title, label, ev = {}) {
 
   // ---------------------------------------------------------------------------
   // MARKET 17 — ASIAN HANDICAP +0.5 & MARKET 18 — ASIAN HANDICAP +1
+  // STRICT SIGN ENFORCEMENT: Negative handicaps (e.g. "away (-0.5)", "-1.0")
+  // are NEVER approved and must NEVER match +0.5 / +1.
   // ---------------------------------------------------------------------------
   if (/\basian handicap\b/.test(t)) {
     // Reject colon European 3-way handicap syntax
     if (/\d+\s*:\s*\d+/.test(rawTitle) || /\d+\s*:\s*\d+/.test(rawLabel)) {
       return { approved: false, reason: 'unapproved_european_handicap', rawTitle, rawLabel };
     }
-    const ahMatch = /\(\s*([+-]?\d+(?:\.\d+)?)\s*\)|([+-]\d+(?:\.\d+)?)|(?:^|\s)(0\.5|1(?:\.0)?)(?:\s|$)/.exec(rawLabel) ||
-      /\(\s*([+-]?\d+(?:\.\d+)?)\s*\)|([+-]\d+(?:\.\d+)?)/.exec(rawTitle);
+    // Reject ANY negative handicap sign in the outcome label (e.g. "away (-0.5)", "Away -0.5", "(-1)")
+    if (/\(\s*-\s*\d|(?<!\w)-\s*\d/.test(rawLabel)) {
+      return { approved: false, reason: 'prohibited_negative_asian_handicap', rawTitle, rawLabel };
+    }
+    // Extract handicap value from rawLabel first; only accept rawTitle if rawTitle itself has an explicit positive sign and rawLabel has no sign conflict
+    const labelAh = /\(\s*(\+?\d+(?:\.\d+)?)\s*\)|(\+\d+(?:\.\d+)?)|(?:^|\s)(0\.5|1(?:\.0)?)(?:\s|$)/.exec(rawLabel);
+    const titleHasNeg = /\(\s*-\s*\d|(?<!\w)-\s*\d/.test(rawTitle);
+    const titleAh = (!labelAh && !titleHasNeg) ? /\(\s*(\+\d+(?:\.\d+)?)\s*\)|(\+\d+(?:\.\d+)?)/.exec(rawTitle) : null;
+    const ahMatch = labelAh || titleAh;
     const rawNum = ahMatch ? (ahMatch[1] != null ? ahMatch[1] : (ahMatch[2] != null ? ahMatch[2] : ahMatch[3])) : null;
     const val = rawNum != null ? parseFloat(rawNum) : null;
     const stripped = rawLabel.replace(/\([^)]*\)/g, ' ').replace(/[+-]?\d+(?:\.\d+)?/g, ' ').trim();
     const side = detectTeamSideInText(stripped, ev);
-    if ((side === 'H' || side === 'A') && val != null && Number.isFinite(val)) {
+    if ((side === 'H' || side === 'A') && val != null && Number.isFinite(val) && val > 0) {
       if (Math.abs(val - 0.5) < 0.001) {
         return {
           approved: true,
@@ -1112,12 +1121,15 @@ function slipOutcomeSynonymsForLeg(leg, normalizeSlipText) {
     out.add('no');
     out.add('ng');
   } else if (m.approvedMarketId === 'asian_handicap_plus_0_5' || m.approvedMarketId === 'asian_handicap_plus_1') {
-    const lineStr = m.approvedMarketId === 'asian_handicap_plus_0_5' ? '0.5' : '1';
+    const lineStr = m.approvedMarketId === 'asian_handicap_plus_0_5' ? '+0.5' : '+1';
+    const altStr = m.approvedMarketId === 'asian_handicap_plus_0_5' ? '+0.5' : '+1.0';
     if (m.side === 'H') {
       out.add(`home ${lineStr}`);
+      out.add(`home ${altStr}`);
       if (leg.home) out.add(normFn(`${leg.home} ${lineStr}`));
     } else if (m.side === 'A') {
       out.add(`away ${lineStr}`);
+      out.add(`away ${altStr}`);
       if (leg.away) out.add(normFn(`${leg.away} ${lineStr}`));
     }
   } else if (m.approvedMarketId === 'to_win_either_half' || m.approvedMarketId === 'to_score_in_both_halves_no') {
@@ -1169,6 +1181,46 @@ function matchesApprovedFilter(cand, filters) {
   return false;
 }
 
+// Deterministic 8-check validator: verifies an AI or candidate selection against
+// both the hard approved-market allowlist AND the actual live BangBet markets for this fixture.
+function validateSelectionAgainstLiveMarkets(selection, liveMarkets, ev = {}) {
+  if (!selection || typeof selection !== 'object') {
+    return { valid: false, reason: 'missing_selection' };
+  }
+  const m = matchApprovedMarket(selection.market || selection.title, selection.outcome || selection.label, ev);
+  if (!m || !m.approved) {
+    return { valid: false, reason: (m && m.reason) || 'unapproved_market' };
+  }
+  if (selection.approvedMarketId && !compatibleMarketIds(selection.approvedMarketId, m.approvedMarketId)) {
+    return { valid: false, reason: 'approved_market_id_mismatch' };
+  }
+  if (!Array.isArray(liveMarkets) || !liveMarkets.length) {
+    return { valid: false, reason: 'no_live_bangbet_markets' };
+  }
+  const live = findMatchingLiveMarket(liveMarkets, { ...selection, approvedMarketId: m.approvedMarketId, canonicalOutcome: m.canonicalOutcome, line: m.line, side: m.side, teamSide: m.teamSide, dir: m.dir, home: ev.home || selection.home, away: ev.away || selection.away });
+  if (!live) {
+    return { valid: false, reason: 'market_unavailable_on_bangbet' };
+  }
+  if (live.suspended === true || live.status === 'suspended' || live.isActive === 0) {
+    return { valid: false, reason: 'market_suspended_on_bangbet' };
+  }
+  const odds = Number(live.odds);
+  if (!Number.isFinite(odds) || odds <= 1.0 || odds >= 1000) {
+    return { valid: false, reason: 'invalid_live_odds' };
+  }
+  if (selection.line != null && m.line != null && Math.abs(Number(selection.line) - Number(m.line)) > 0.001) {
+    return { valid: false, reason: 'line_mismatch' };
+  }
+  return {
+    valid: true,
+    reason: 'approved_and_live_verified',
+    approvedMarketId: m.approvedMarketId,
+    canonicalOutcome: m.canonicalOutcome,
+    liveMarket: live,
+    odds,
+  };
+}
+
 module.exports = {
   APPROVED_MARKET_IDS,
   APPROVED_MARKETS,
@@ -1177,6 +1229,7 @@ module.exports = {
   listApprovedMarkets,
   matchApprovedMarket,
   findMatchingLiveMarket,
+  validateSelectionAgainstLiveMarkets,
   slipOutcomeSynonymsForLeg,
   matchesApprovedFilter,
   detectTeamSideInText,
