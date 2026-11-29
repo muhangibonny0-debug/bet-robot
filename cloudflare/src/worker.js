@@ -24,6 +24,8 @@ const RESERVATION_TTL_MS = 30 * 60 * 1000;
 const KAMPALA_OFFSET_MS = 3 * 60 * 60 * 1000;
 const ACTIVE_KEY = 'meta:active_job';
 const CONFIRMED_USED_KEY = 'meta:confirmed_used_tickets';
+const RECENT_JOBS_KEY = 'meta:recent_jobs';
+const DELETED_TICKETS_KEY = 'meta:deleted_tickets';
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -1133,6 +1135,9 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     await writeJsonKv(kv, `job:${id}`, jobRecord);
     await writeJsonKv(kv, ACTIVE_KEY, { id, started: nowMs, fingerprint: fp });
+    const recentList = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
+    const nextRecent = [id, ...recentList.filter((x) => x !== id)].slice(0, 15);
+    await writeJsonKv(kv, RECENT_JOBS_KEY, nextRecent, POOL_TTL_SECONDS);
 
     return json({
       ok: true,
@@ -1145,6 +1150,18 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       backendMode: 'cloudflare_github_actions',
       githubRun: ghRun,
     }, 202);
+  }
+
+  // GET /jobs/recent — recover active and completed jobs after phone offline/restart
+  if (request.method === 'GET' && pathname === '/jobs/recent') {
+    await reconcileActiveJob(env, fetchFn, nowMs);
+    const ids = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
+    const jobs = [];
+    for (const jid of (Array.isArray(ids) ? ids.slice(0, 15) : [])) {
+      const rec = await readJsonKv(kv, `job:${jid}`);
+      if (rec) jobs.push(rec);
+    }
+    return json({ ok: true, count: jobs.length, jobs }, 200);
   }
 
   // GET /jobs/:id
@@ -1268,6 +1285,25 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       summary: summarizePool(pool, nowMs),
       tickets: Array.isArray(pool.tickets) ? pool.tickets : [],
     });
+  }
+
+  // GET /tickets/deleted — persistent manual deletion tombstones so sync never resurrects deleted tickets
+  if (request.method === 'GET' && pathname === '/tickets/deleted') {
+    const store = (await readJsonKv(kv, DELETED_TICKETS_KEY)) || { ids: [] };
+    return json({ ok: true, ids: Array.isArray(store.ids) ? store.ids : [] });
+  }
+
+  // POST /tickets/:id/delete — record manual ticket deletion tombstone
+  const mDeleteTicket = /^\/tickets\/([a-zA-Z0-9_-]+)\/delete$/.exec(pathname);
+  if (request.method === 'POST' && mDeleteTicket) {
+    const ticketId = sanitizeId(mDeleteTicket[1]);
+    if (!ticketId) return json({ ok: false, error: 'Invalid ticket id.' }, 400);
+    const store = (await readJsonKv(kv, DELETED_TICKETS_KEY)) || { ids: [] };
+    const set = new Set(Array.isArray(store.ids) ? store.ids : []);
+    set.add(ticketId);
+    const ids = [...set].slice(-200);
+    await writeJsonKv(kv, DELETED_TICKETS_KEY, { ids, updatedAt: nowMs }, null);
+    return json({ ok: true, ticketId, deleted: true });
   }
 
   // GET /tickets/confirmed-used

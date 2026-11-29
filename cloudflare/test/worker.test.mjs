@@ -373,4 +373,27 @@ test('Cloudflare Worker: persistent pool rotation reuses pool for consecutive di
   const jFresh = await rFresh.json();
   assert.equal(jFresh.poolReused, false);
   assert.match(jFresh.poolId, /_v2$/);
+
+  // 5) Offline job recovery via GET /jobs/recent returns recent completed & active jobs
+  const recentRes = await handleRequest(new Request('https://worker.test/jobs/recent', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => now + 12000 });
+  assert.equal(recentRes.status, 200);
+  const recentData = await recentRes.json();
+  assert.ok(recentData.count >= 3);
+  assert.ok(recentData.jobs.some((j) => j.id === 'job_t1' && j.status === 'done'));
+
+  // 6) Manual ticket deletion tombstones persist via POST /tickets/:id/delete & GET /tickets/deleted
+  const delRes = await handleRequest(new Request('https://worker.test/tickets/job_t1/delete', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deletedAt: now + 13000 }),
+  }), env, {}, { fetch: mockFetch, now: () => now + 13000 });
+  assert.equal(delRes.status, 200);
+
+  const delListRes = await handleRequest(new Request('https://worker.test/tickets/deleted', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => now + 14000 });
+  const delList = await delListRes.json();
+  assert.ok(delList.ids.includes('job_t1'));
 });
