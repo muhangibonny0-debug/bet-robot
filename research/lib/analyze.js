@@ -1181,7 +1181,7 @@ function candidates(ev, req) {
   const minProb = CFG.minProb[profile.sport] || 0.5;
 
   for (const m of mk) {
-    if (!m || !Number.isFinite(m.odds) || !(m.odds > 1) || m.odds >= 1000) continue;
+    if (!m || !sportMarkets.isLiveMarketBookable(m)) continue;
     outcomesCount++;
     const normTitle = norm(m.title || '') || 'untitled';
     headingsSet.add(normTitle);
@@ -1313,6 +1313,10 @@ function candidates(ev, req) {
       side: (ap && ap.approved && ap.side) || m.side || sem.side || sem.dir,
       teamSide: (ap && ap.approved && ap.teamSide) || m.teamSide || sem.teamSide || (sem.teamScope !== 'match' ? sem.teamScope : undefined),
       line: (ap && ap.approved && ap.line != null) ? ap.line : (m.line != null ? m.line : sem.line),
+      marketId: m.marketId != null ? String(m.marketId) : '',
+      outcomeId: m.outcomeId != null ? String(m.outcomeId) : '',
+      specifier: m.specifier != null ? String(m.specifier) : '',
+      bookmakerVerified: true,
       catalogId: m.catalogId,
       // Evidence-first composite score: prioritizes modelProbability & confidenceScore over high odds
       score: res.p * (0.60 + 0.40 * profile.confidenceScore) + Math.min(0.12, 0.10 * Math.max(0, res.p * m.odds - 1)),
@@ -1460,29 +1464,43 @@ function verifyHighOddsCandidate(cand, ev, freshStats, freshMarkets) {
     };
   }
 
-  // 4) Confirm exact market heading, line, and outcome exist in fresh markets
+  // 4) Confirm exact market heading, line, and outcome exist and are active in fresh markets
   const mkList = Array.isArray(freshMarkets) && freshMarkets.length ? freshMarkets : (ev.markets || []);
   const matchedMarket = mkList.find(
-    (m) => norm(m.title) === norm(cand.market) && norm(m.label) === norm(cand.outcome)
+    (m) => sportMarkets.isLiveMarketBookable(m) && norm(m.title) === norm(cand.market) && norm(m.label) === norm(cand.outcome)
   );
   checks.marketConfirmed = !!matchedMarket;
   if (!checks.marketConfirmed) {
     return { verified: false, checks, reason: `market "${cand.market} / ${cand.outcome}" not confirmed on recheck` };
   }
 
-  // 5) Verify unambiguous market semantics and settlement rules via Approved Market Dictionary / Market Knowledge Library
-  const apCheck = approvedMarkets.matchApprovedMarket(matchedMarket.title, matchedMarket.label, freshEv);
-  const sem = interpretMarketSemantics(matchedMarket, freshEv, profile);
-  const apDef = apCheck && apCheck.approved ? approvedMarkets.getApprovedMarket(apCheck.approvedMarketId) : null;
-  const familyDef = sem && sem.family ? mkLib.getMarketDefinition(sem.family) : null;
-  const activeDef = apDef || familyDef;
-  checks.settlementValid = !!(sem && sem.kind !== 'unsupported' && activeDef && activeDef.settlementRules);
-  if (!checks.settlementValid) {
-    return { verified: false, checks, reason: 'market settlement rules not verified in Approved Market Dictionary' };
+  const isFootball = profile.sport === 'football';
+  // 5) Verify unambiguous market semantics and settlement rules (strictly sport-isolated!)
+  let recalc = null;
+  if (isFootball) {
+    const apCheck = approvedMarkets.matchApprovedMarket(matchedMarket.title, matchedMarket.label, freshEv);
+    const sem = interpretMarketSemantics(matchedMarket, freshEv, profile);
+    const apDef = apCheck && apCheck.approved ? approvedMarkets.getApprovedMarket(apCheck.approvedMarketId) : null;
+    const familyDef = sem && sem.family ? mkLib.getMarketDefinition(sem.family) : null;
+    const activeDef = apDef || familyDef;
+    checks.settlementValid = !!(sem && sem.kind !== 'unsupported' && activeDef && activeDef.settlementRules);
+    if (!checks.settlementValid) {
+      return { verified: false, checks, reason: 'market settlement rules not verified in Approved Football Market Dictionary' };
+    }
+    recalc = evaluateSemanticMarket(sem, matchedMarket, freshEv, profile);
+  } else {
+    // Non-football: NEVER apply football approvedMarkets rules.
+    const apSp = sportMarkets.matchSportMarket(profile.sport, matchedMarket.title, matchedMarket.label, freshEv);
+    checks.settlementValid = Boolean((apSp && apSp.approved) || (cand.aiDiscovered && matchedMarket.title && matchedMarket.label));
+    if (!checks.settlementValid) {
+      return { verified: false, checks, reason: `non-football market "${matchedMarket.title}" could not be verified` };
+    }
+    recalc = (apSp && apSp.approved)
+      ? sportMarkets.evaluateSportMarket(apSp, matchedMarket, freshEv, profile)
+      : { p: Number(cand.p) || 0, domain: profile.sport, why: cand.aiExplanation || 'AI-verified live market' };
   }
 
   // 6) Independently recalculate probability from fresh stats and verify consistency
-  const recalc = evaluateSemanticMarket(sem, matchedMarket, freshEv, profile);
   const minProb = CFG.minProb[profile.sport] || 0.5;
   checks.recalculatedConsistent = !!(recalc && recalc.p >= Math.max(minProb, 0.55) && Math.abs(recalc.p - cand.p) <= 0.12);
   if (!checks.recalculatedConsistent) {

@@ -232,21 +232,36 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
     why: '',
   };
 
-  // Authoritative market check: NEVER book an unapproved market or guess its meaning.
+  // Authoritative market check:
+  // - Football: strictly enforce predefined approved football markets (approved_markets.js).
+  // - Non-football: allow both structured sport markets AND AI-discovered live bookmaker markets,
+  //   while strictly blocking football-only market IDs from contaminating non-football legs.
   const isFootballLeg = !leg.sport || String(leg.sport).toLowerCase() === 'football';
-  const legApproved = isFootballLeg
-    ? (leg.approvedMarketId
+  let legApproved;
+  if (isFootballLeg) {
+    legApproved = leg.approvedMarketId
       ? (approvedMarkets.isApprovedMarketId(leg.approvedMarketId)
         ? { approved: true, approvedMarketId: leg.approvedMarketId }
-        : { approved: false, reason: 'unapproved_market_id' })
-      : approvedMarkets.matchApprovedMarket(leg.market, leg.outcome, { home: leg.home, away: leg.away }))
-    : (leg.approvedMarketId
-      ? (sportMarkets.isApprovedSportMarketId(leg.sport, leg.approvedMarketId)
-        ? { approved: true, approvedMarketId: leg.approvedMarketId }
-        : { approved: false, reason: 'unapproved_sport_market_id' })
-      : sportMarkets.matchSportMarket(leg.sport, leg.market, leg.outcome, { home: leg.home, away: leg.away }));
+        : { approved: false, reason: 'unapproved_football_market_id' })
+      : approvedMarkets.matchApprovedMarket(leg.market, leg.outcome, { home: leg.home, away: leg.away });
+  } else {
+    const mid = String(leg.approvedMarketId || '').trim();
+    if (mid && approvedMarkets.isApprovedMarketId(mid)) {
+      legApproved = { approved: false, reason: 'football_market_id_disallowed_for_non_football' };
+    } else if (leg.market && leg.outcome) {
+      const spMatch = sportMarkets.matchSportMarket(leg.sport, leg.market, leg.outcome, { home: leg.home, away: leg.away });
+      legApproved = {
+        approved: true,
+        approvedMarketId: (spMatch && spMatch.approved)
+          ? spMatch.approvedMarketId
+          : (mid || sportMarkets.slugifyMarketTitle(leg.sport, leg.market)),
+      };
+    } else {
+      legApproved = { approved: false, reason: 'missing_market_or_outcome_identity' };
+    }
+  }
   if (!legApproved || !legApproved.approved) {
-    diag.why = `market "${leg.market} / ${leg.outcome}" is not an approved market`;
+    diag.why = `market "${leg.market} / ${leg.outcome}" is not valid for ${leg.sport || 'football'} (${legApproved ? legApproved.reason : 'invalid'})`;
     diag.unavailable = true;
     return { ok: false, unavailable: true, fatalSlipState: false, why: diag.why, diag };
   }
@@ -264,9 +279,9 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
   }
   let list = await ex.markets(page, ev, { domOnly: true });
   let m = findLive(list);
-  // If the approved market lives on a non-default BangBet tab (e.g. Goals for Team Total,
-  // Corner for Corner 1X2, All for To Win Either Half / Any Team To Win), try each preferred tab
-  // and re-read DOM markets until the exact clickable outcome is found.
+  // If the market lives on a non-default BangBet tab (e.g. Goals for Team Total,
+  // Corner for Corner 1X2, All for To Win Either Half / Any Team To Win / Basketball Team Total),
+  // try each preferred tab and re-read DOM markets until the exact clickable outcome is found.
   if ((!m || m.i < 0) && typeof ex.switchMarketTab === 'function') {
     const tabs = typeof ex.preferredMarketTabsForLeg === 'function'
       ? ex.preferredMarketTabsForLeg(leg)
@@ -281,7 +296,7 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
       if (typeof ex.expandAll === 'function') {
         await ex.expandAll(page).catch(() => {});
         list = await ex.markets(page, ev, { domOnly: true });
-        m = approvedMarkets.findMatchingLiveMarket(list, leg);
+        m = findLive(list);
         if (m && m.i >= 0) break;
       }
     }
@@ -1209,11 +1224,24 @@ async function verifyBookingCode(site, code, legs) {
   }
 }
 
+function fixtureKeyForBook(leg) {
+  if (!leg || typeof leg !== 'object') return '';
+  const fid = Number(leg.fixtureId || leg.matchId || 0);
+  if (fid > 0) return `id:${fid}`;
+  const h = norm(leg.home || '');
+  const a = norm(leg.away || '');
+  return h && a ? `teams:${h}|${a}` : '';
+}
+
 async function book(site, legs, deadline, scope = 'today', req = null, opts = {}) {
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const replacementPool = Array.isArray(opts.replacementPool) ? opts.replacementPool : [];
+  const excludedKeys = new Set(Array.isArray(opts.excludedFixtureKeys) ? opts.excludedFixtureKeys : []);
   const res = {
     ok: false, code: '', link: '', added: 0, total: 1, why: '', changes: [],
     addedLegs: [],
+    finalLegs: [],
+    replacedLegs: [],
     unavailableLegs: [],
     failedLegs: [],
     verifiedLegs: [], missingLegs: [],
@@ -1225,6 +1253,8 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
       actualCombinedOdds: 0,
       selectionsAdded: 0,
       selectionsVerified: 0,
+      replacementsAttempted: 0,
+      replacementsSucceeded: 0,
       legAttempts: [],
       slipCountBeforeShare: 0,
       betslipState: null,
@@ -1252,7 +1282,25 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
   }
   const page = await site.newPage();
   const addedLegObjs = [];
+  const usedFixtures = new Set([...excludedKeys]);
+  for (const l of legs) {
+    const fk = fixtureKeyForBook(l);
+    if (fk) usedFixtures.add(fk);
+  }
   let abortedUnsafe = false;
+  let replCursor = 0;
+
+  const pickNextReplacement = () => {
+    while (replCursor < replacementPool.length) {
+      const cand = replacementPool[replCursor++];
+      if (!cand || !cand.home || !cand.away || !cand.market || !cand.outcome) continue;
+      const fk = fixtureKeyForBook(cand);
+      if (fk && usedFixtures.has(fk)) continue;
+      if (fk) usedFixtures.add(fk);
+      return cand;
+    }
+    return null;
+  };
   // Capture sanitized browser & network diagnostics (never exposing auth tokens or credentials)
   if (typeof page.on === 'function') {
     page.on('pageerror', (err) => {
@@ -1318,6 +1366,52 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
           approvedMarketId: leg.approvedMarketId || (r.diag && r.diag.approvedMarketId) || '',
           reason: r.why,
         };
+        if (r.unavailable && !r.fatalSlipState && replacementPool.length > 0) {
+          // Verified post-ranking replacement recovery: if a market suspended/changed between
+          // ranking and betslip transfer, attempt up to 3 verified distinct-fixture replacements
+          // from the ranked unused candidate pool before aborting all-or-nothing.
+          let replacedOk = false;
+          for (let tryIdx = 0; tryIdx < 3 && Date.now() < deadline; tryIdx++) {
+            const repl = pickNextReplacement();
+            if (!repl) break;
+            res.diagnostics.replacementsAttempted++;
+            const rr = await addLeg(site, page, repl, scope, req, res.added).catch((e) => ({
+              ok: false, unavailable: false, fatalSlipState: true, why: 'error ' + e.message,
+            }));
+            if (rr.diag) res.diagnostics.legAttempts.push({ ...rr.diag, isReplacementFor: `${leg.home} v ${leg.away}` });
+            console.log(`[book] replacement ${repl.home} v ${repl.away}: ${rr.ok ? `added @${rr.odds} (slip=${rr.slipCount})` : (rr.unavailable ? 'UNAVAILABLE ' : 'FAILED ') + rr.why}`);
+            if (rr.fatalSlipState) {
+              res.failedLegs.push(entry);
+              res.missingLegs.push(`${leg.home} v ${leg.away} (${leg.outcome})`);
+              res.why = `Replacement failed with unsafe betslip state: ${rr.why}`;
+              res.diagnostics.failureStage = 'adding_leg';
+              abortedUnsafe = true;
+              break;
+            }
+            if (rr.ok) {
+              res.diagnostics.replacementsSucceeded++;
+              res.added++;
+              res.total *= rr.odds;
+              const addedRepl = { ...repl, odds: rr.odds };
+              addedLegObjs.push(addedRepl);
+              res.addedLegs.push(`${repl.home} v ${repl.away} — ${repl.market}: ${repl.outcome} @${rr.odds}`);
+              res.replacedLegs.push({
+                original: entry,
+                replacement: {
+                  home: repl.home,
+                  away: repl.away,
+                  market: repl.market,
+                  outcome: repl.outcome,
+                  odds: rr.odds,
+                },
+              });
+              replacedOk = true;
+              break;
+            }
+          }
+          if (replacedOk) continue;
+          if (abortedUnsafe) break;
+        }
         res.missingLegs.push(`${leg.home} v ${leg.away} (${leg.outcome})`);
         if (r.unavailable && !r.fatalSlipState) {
           // Strict all-or-nothing ticket integrity (Part 8): NEVER silently drop selections
@@ -1342,18 +1436,51 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
       if (r.changed) res.changes.push(`${leg.home} v ${leg.away}: ${leg.odds} to ${r.odds}`);
     }
 
+    // If odds drifted down slightly or a lower-odds replacement was used, top up from verified
+    // replacementPool so combined odds still satisfy targetOdds before sharing.
+    const reqTargetOdds = Number((opts && opts.targetOdds) || (req && req.target) || 0);
+    const isLimit50 = Boolean(opts && opts.limitReached50);
+    if (!abortedUnsafe && reqTargetOdds > 1 && !isLimit50 && addedLegObjs.length >= legs.length && replacementPool.length > 0) {
+      let topUpTries = 0;
+      while (res.total + 1e-6 < reqTargetOdds && addedLegObjs.length < MAX_TICKET_SELECTIONS && topUpTries < 4 && Date.now() < deadline) {
+        const extra = pickNextReplacement();
+        if (!extra) break;
+        topUpTries++;
+        res.diagnostics.replacementsAttempted++;
+        const er = await addLeg(site, page, extra, scope, req, res.added).catch((e) => ({
+          ok: false, unavailable: false, fatalSlipState: true, why: 'error ' + e.message,
+        }));
+        if (er.diag) res.diagnostics.legAttempts.push({ ...er.diag, isTargetTopUp: true });
+        if (er.fatalSlipState) {
+          abortedUnsafe = true;
+          res.why = `Target top-up failed with unsafe betslip state: ${er.why}`;
+          res.diagnostics.failureStage = 'adding_leg';
+          break;
+        }
+        if (er.ok) {
+          res.diagnostics.replacementsSucceeded++;
+          res.added++;
+          res.total *= er.odds;
+          addedLegObjs.push({ ...extra, odds: er.odds });
+          res.addedLegs.push(`${extra.home} v ${extra.away} — ${extra.market}: ${extra.outcome} @${er.odds}`);
+        }
+      }
+    }
+
+    res.finalLegs = addedLegObjs;
+    res.diagnostics.finalSelectedCount = addedLegObjs.length;
     res.diagnostics.selectionsAdded = res.added;
     res.diagnostics.actualCombinedOdds = addedLegObjs.length ? Math.round(res.total * 100) / 100 : 0;
 
-    if (!abortedUnsafe && addedLegObjs.length === legs.length && addedLegObjs.length > 0) {
+    if (!abortedUnsafe && addedLegObjs.length >= legs.length && addedLegObjs.length > 0) {
       const liveOdds = Math.round(res.total * 100) / 100;
       res.diagnostics.slipCountBeforeShare = await readSlipCount(page);
       if (onProgress) {
         await onProgress(
           'verifying_betslip',
-          `Verifying betslip (${res.added}/${legs.length} added · live odds ${liveOdds.toFixed(2)})`,
+          `Verifying betslip (${res.added}/${addedLegObjs.length} added · live odds ${liveOdds.toFixed(2)})`,
           res.added,
-          legs.length,
+          addedLegObjs.length,
           res.unavailableLegs.length,
           liveOdds,
           0
@@ -1383,18 +1510,18 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
         if (onProgress) {
           await onProgress(
             'verifying_share_code',
-            `Independently verifying share code ${s.code} (${res.verifiedLegs.length}/${legs.length} verified)`,
+            `Independently verifying share code ${s.code} (${res.verifiedLegs.length}/${addedLegObjs.length} verified)`,
             res.added,
-            legs.length,
+            addedLegObjs.length,
             res.unavailableLegs.length,
             liveOdds,
             res.verifiedLegs.length
           ).catch(() => {});
         }
-        const ind = await verifyBookingCode(site, s.code, legs);
+        const ind = await verifyBookingCode(site, s.code, addedLegObjs);
         res.diagnostics.independentCheck = ind;
         const reconciliation = reconcileTicketIntegrity({
-          intendedLegs: legs,
+          intendedLegs: addedLegObjs,
           addedLegs: addedLegObjs,
           independentCheck: ind,
           targetOdds: (opts && opts.targetOdds) || (req && req.target) || 0,

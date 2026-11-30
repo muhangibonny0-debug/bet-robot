@@ -397,3 +397,97 @@ test('Cloudflare Worker: persistent pool rotation reuses pool for consecutive di
   const delList = await delListRes.json();
   assert.ok(delList.ids.includes('job_t1'));
 });
+
+test('Cloudflare Worker: throttles GitHub API checks when heartbeat is fresh, handles HTTP 403 gracefully, and serves /jobs/recent without N+1 KV reads', async () => {
+  const baseKv = createMemoryKv();
+  let kvReads = 0;
+  let kvWrites = 0;
+  const kv = {
+    async get(k) { kvReads++; return baseKv.get(k); },
+    async put(k, v, o) { kvWrites++; return baseKv.put(k, v, o); },
+    async delete(k) { return baseKv.delete(k); },
+  };
+  const env = makeEnv(kv);
+  let ghStatusCalls = 0;
+  let ghMode = 'in_progress';
+  let nowMs = 1775000000000;
+
+  const fakeFetch = async (url) => {
+    if (url.includes('/dispatches')) return new Response(null, { status: 204 });
+    if (url.includes('/actions/workflows/')) {
+      return new Response(JSON.stringify({
+        workflow_runs: [{ id: 88801, status: 'in_progress', conclusion: null, created_at: new Date(nowMs).toISOString() }],
+      }), { status: 200 });
+    }
+    if (url.includes('/actions/runs/88801')) {
+      ghStatusCalls++;
+      if (ghMode === 'rate_limited') return new Response('API rate limit exceeded', { status: 403 });
+      return new Response(JSON.stringify({
+        id: 88801, status: 'in_progress', conclusion: null, updated_at: new Date(nowMs).toISOString(),
+      }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const startRes = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ params: { sports: ['football'], scope: 'today', target: 5 } }),
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+  assert.equal(startRes.status, 202);
+  const { id } = await startRes.json();
+
+  // Runner sends a fresh heartbeat
+  nowMs += 10000;
+  await handleRequest(new Request(`https://worker.test/jobs/${id}/progress`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'running', stage: 'Collecting statistics' }),
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+
+  // 5 polls within 25s while heartbeat is fresh -> ZERO GitHub API calls & ZERO KV writes
+  const writesBeforePolls = kvWrites;
+  for (let i = 0; i < 5; i++) {
+    nowMs += 5000;
+    const pollRes = await handleRequest(new Request(`https://worker.test/jobs/${id}`, {
+      headers: { Authorization: 'Bearer test-client-secret-123' },
+    }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+    assert.equal(pollRes.status, 200);
+  }
+  assert.equal(ghStatusCalls, 0, 'Fresh heartbeat must trigger ZERO GitHub API status checks');
+  assert.equal(kvWrites, writesBeforePolls, 'Fresh heartbeat polls must perform ZERO KV writes');
+
+  // Advance 50s past last heartbeat -> GitHub returns 403 rate limit -> job MUST remain running
+  ghMode = 'rate_limited';
+  nowMs += 50000;
+  const poll403 = await handleRequest(new Request(`https://worker.test/jobs/${id}`, {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+  const data403 = await poll403.json();
+  assert.equal(ghStatusCalls, 1);
+  assert.equal(data403.status, 'running', 'GitHub HTTP 403 rate limit must NOT falsely fail a running job');
+
+  // Next poll 10s later respects 120s backoff -> still 1 GitHub call
+  nowMs += 10000;
+  await handleRequest(new Request(`https://worker.test/jobs/${id}`, {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+  assert.equal(ghStatusCalls, 1, 'Rate-limit backoff must suppress immediate repeat GitHub calls');
+
+  // Complete job and verify GET /jobs/recent uses <= 2 KV reads (no N+1 job:<id> reads)
+  nowMs += 5000;
+  await handleRequest(new Request(`https://worker.test/jobs/${id}/progress`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'no_qualifying', error: 'none' }),
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+  kvReads = 0;
+  const recentRes = await handleRequest(new Request('https://worker.test/jobs/recent', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: fakeFetch, now: () => nowMs });
+  const recentData = await recentRes.json();
+  assert.equal(recentRes.status, 200);
+  assert.equal(recentData.count, 1);
+  assert.equal(recentData.jobs[0].status, 'no_qualifying');
+  assert.ok(kvReads <= 2, `GET /jobs/recent should use <= 2 KV reads, got ${kvReads}`);
+});

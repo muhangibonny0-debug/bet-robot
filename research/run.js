@@ -548,15 +548,19 @@ function tallyRejections(allEvents, cands, state) {
   const approvedOfferedSet = new Set();
   const approvedEvaluatedSet = new Set();
 
+  const hasFootballFixtures = allEvents.some((e) => !e.sport || String(e.sport).toLowerCase() === 'football') ||
+    (state && state.request && Array.isArray(state.request.sports) && state.request.sports.includes('football'));
   const approvedOfferedCounts = {};
   const approvedEvaluatedCounts = {};
   const approvedMissingStatsCounts = {};
   const approvedQualifyingCounts = {};
-  for (const id of approvedMarkets.APPROVED_MARKET_IDS) {
-    approvedOfferedCounts[id] = 0;
-    approvedEvaluatedCounts[id] = 0;
-    approvedMissingStatsCounts[id] = 0;
-    approvedQualifyingCounts[id] = 0;
+  if (hasFootballFixtures) {
+    for (const id of approvedMarkets.APPROVED_MARKET_IDS) {
+      approvedOfferedCounts[id] = 0;
+      approvedEvaluatedCounts[id] = 0;
+      approvedMissingStatsCounts[id] = 0;
+      approvedQualifyingCounts[id] = 0;
+    }
   }
 
   for (const e of allEvents) {
@@ -658,28 +662,36 @@ function tallyRejections(allEvents, cands, state) {
   state.counts.marketsEvaluated = marketsEvaluatedOutcomes;
   state.counts.approvedMarketsOffered = [...approvedOfferedSet];
   state.counts.approvedMarketsEvaluated = [...approvedEvaluatedSet];
-  state.counts.approvedMarketsMissingStats = approvedMarkets.APPROVED_MARKET_IDS.filter(
-    (id) => approvedOfferedSet.has(id) && !approvedEvaluatedSet.has(id)
-  );
-  state.counts.approvedMarketsNotOffered = approvedMarkets.APPROVED_MARKET_IDS.filter((id) => !approvedOfferedSet.has(id));
-  state.counts.approvedMarketsUnavailable = approvedMarkets.APPROVED_MARKET_IDS.filter((id) => !approvedEvaluatedSet.has(id));
-  state.counts.approvedMarketsStatus = approvedMarkets.APPROVED_MARKET_IDS.reduce((acc, id) => {
-    const def = approvedMarkets.getApprovedMarket(id);
-    const offered = approvedOfferedCounts[id] || 0;
-    const evaluated = approvedEvaluatedCounts[id] || 0;
-    const missingStats = approvedMissingStatsCounts[id] || 0;
-    const qualifying = approvedQualifyingCounts[id] || 0;
-    acc[id] = {
-      id,
-      name: def ? def.name : id,
-      offeredFixtures: offered,
-      evaluatedFixtures: evaluated,
-      missingStatsFixtures: missingStats,
-      qualifyingFixtures: qualifying,
-      status: evaluated > 0 ? 'evaluated' : (offered > 0 ? 'offered_missing_stats' : 'not_offered'),
-    };
-    return acc;
-  }, {});
+  if (hasFootballFixtures) {
+    state.counts.approvedMarketsMissingStats = approvedMarkets.APPROVED_MARKET_IDS.filter(
+      (id) => approvedOfferedSet.has(id) && !approvedEvaluatedSet.has(id)
+    );
+    state.counts.approvedMarketsNotOffered = approvedMarkets.APPROVED_MARKET_IDS.filter((id) => !approvedOfferedSet.has(id));
+    state.counts.approvedMarketsUnavailable = approvedMarkets.APPROVED_MARKET_IDS.filter((id) => !approvedEvaluatedSet.has(id));
+    state.counts.approvedMarketsStatus = approvedMarkets.APPROVED_MARKET_IDS.reduce((acc, id) => {
+      const def = approvedMarkets.getApprovedMarket(id);
+      const offered = approvedOfferedCounts[id] || 0;
+      const evaluated = approvedEvaluatedCounts[id] || 0;
+      const missingStats = approvedMissingStatsCounts[id] || 0;
+      const qualifying = approvedQualifyingCounts[id] || 0;
+      acc[id] = {
+        id,
+        name: def ? def.name : id,
+        offeredFixtures: offered,
+        evaluatedFixtures: evaluated,
+        missingStatsFixtures: missingStats,
+        qualifyingFixtures: qualifying,
+        status: evaluated > 0 ? 'evaluated' : (offered > 0 ? 'offered_missing_stats' : 'not_offered'),
+      };
+      return acc;
+    }, {});
+  } else {
+    // Non-football runs MUST NOT report football's 20/21 predefined market IDs.
+    state.counts.approvedMarketsMissingStats = [];
+    state.counts.approvedMarketsNotOffered = [];
+    state.counts.approvedMarketsUnavailable = [];
+    state.counts.approvedMarketsStatus = {};
+  }
   state.counts.candidates = cands.length;
   state.counts.rejected = allEvents.filter((e) => !!e.rejected).length;
   state.counts.rejectionReasons = why;
@@ -946,7 +958,9 @@ async function main() {
       const s = gw.status();
       state.gateway = { ...(state.gateway || {}), ...s };
     }
-    if (!force && !isTerminal && state.updated - lastSave < 2500) return;
+    const cfEnabled = cfClient.getConfig().enabled;
+    const minSaveIntervalMs = Math.max(2500, Number(process.env.PROGRESS_SAVE_INTERVAL_MS || (cfEnabled ? 20000 : 2500)));
+    if (!force && !isTerminal && state.updated - lastSave < minSaveIntervalMs) return;
     lastSave = state.updated;
     if (process.env.LOCAL_STATE_FILE) {
       try {
@@ -955,7 +969,8 @@ async function main() {
         fs.renameSync(tmp, process.env.LOCAL_STATE_FILE);
       } catch (e) { log('local-state', e.message); }
     }
-    if (cfClient.getConfig().enabled) {
+    if (cfEnabled) {
+      if (isTerminal) state.completionStates.callbackAttempted = true;
       const cfRes = await cfClient.reportProgress(ID, state, { isTerminal }).catch((e) => ({ ok: false, delivered: false, error: e.message }));
       if (isTerminal) {
         lastTerminalCfDelivery = cfRes;
@@ -969,7 +984,10 @@ async function main() {
         lastCfTarget = Number(cfRes.pendingTarget);
       }
     }
-    if (process.env.LOCAL_NO_GIST !== '1' && process.env.GH_TOKEN) {
+    // Skip redundant GitHub Gist API writes whenever Cloudflare Coordinator is active
+    // (saves ~250-400 GitHub API calls per run and prevents HTTP 403 rate-limit exhaustion).
+    const shouldSaveGist = process.env.LOCAL_NO_GIST !== '1' && process.env.GH_TOKEN && (!cfEnabled || process.env.FORCE_GIST_MIRROR === '1');
+    if (shouldSaveGist) {
       await gist.save(ID, state).catch((e) => log('gist', e.message));
     }
   }
@@ -990,6 +1008,11 @@ async function main() {
 
   async function setProgress(stageKey, stageLabel, totalInventory = 0, percentOverride = null, force = false) {
     syncEditableTarget();
+    // Keep the active stage label synchronized with live counters so when this stage finishes,
+    // lastCompletedStage reflects final checked/usable counts rather than the initial "(0/N checked)".
+    if (state.stages.length > 0 && !state.stages[state.stages.length - 1].ok && stageLabel) {
+      state.stages[state.stages.length - 1].s = stageLabel;
+    }
     state.progress = buildProgress(stageKey, stageLabel, started, state.counts, totalInventory, percentOverride, {
       targetOdds: req.target,
       targetLocked: state.targetLocked,
@@ -1545,9 +1568,11 @@ async function main() {
               state.counts.marketsEvaluated += ev.marketDiscoveryReport.evaluatedOutcomesCount || 0;
             }
 
-            // Only invoke Groq AI Analyst on fixtures that actually have deterministic qualifying candidates
-            // (avoids slow/rate-limited AI calls on fixtures with zero qualifying markets).
-            if (matchCands.length > 0) {
+            const isFootballEv = !ev.sport || String(ev.sport).toLowerCase() === 'football';
+            // For football: invoke Groq AI Analyst on fixtures with deterministic qualifying approved markets.
+            // For non-football: ALWAYS invoke Groq AI Analyst when live markets & stats exist so the AI
+            // can independently discover and select appropriate sport-specific markets beyond any fixed list.
+            if (matchCands.length > 0 || (!isFootballEv && ev.markets.length > 0)) {
               const aiT0 = Date.now();
               const aiRes = await aiAnalyst.analyzeFixtureWithAi(ev, {
                 statsPacket: ev.statsPacket,
@@ -1575,8 +1600,9 @@ async function main() {
                   ev.aiFallbackTrace = fb.trace;
                   for (const rec of aiRes.analysis.recommendations) {
                     const matchedCand = matchCands.find((c) =>
-                      c.approvedMarketId === rec.approvedMarketId &&
-                      norm(c.canonicalOutcome || c.outcome) === norm(rec.canonicalOutcome || rec.outcome)
+                      (c.approvedMarketId === rec.approvedMarketId &&
+                        norm(c.canonicalOutcome || c.outcome) === norm(rec.canonicalOutcome || rec.outcome)) ||
+                      (norm(c.market) === norm(rec.market || rec.marketName) && norm(c.outcome) === norm(rec.outcome))
                     );
                     if (matchedCand) {
                       matchedCand.aiRank = rec.rank;
@@ -1585,6 +1611,53 @@ async function main() {
                       matchedCand.aiEvidenceStrength = rec.evidenceStrength;
                       matchedCand.rankedAlternatives = aiRes.analysis.recommendations;
                       matchedCand.score = (matchedCand.score || 0) + (rec.rank === 1 ? 0.04 : (rec.rank === 2 ? 0.02 : 0.01));
+                    } else if (!isFootballEv && aiRes.aiSource === 'groq' && Number.isFinite(rec.odds) && rec.odds >= an.CFG.minOdds && rec.odds <= an.CFG.maxOdds) {
+                      // Non-football AI-discovered market verified against live BangBet catalogue:
+                      // derive conservative probability bounded by AI evidenceStrength & implied odds.
+                      const impliedP = 1 / rec.odds;
+                      const evStr = Number.isFinite(Number(rec.evidenceStrength)) ? Number(rec.evidenceStrength) : 0.62;
+                      const estP = Math.max(0.05, Math.min(0.92, 0.55 * evStr + 0.45 * Math.min(0.90, impliedP * 1.12)));
+                      const confScore = rec.confidenceAssessment === 'high' ? 0.85 : (rec.confidenceAssessment === 'medium' ? 0.70 : 0.55);
+                      matchCands.push({
+                        evKey: ev.key,
+                        fixtureId: (ev.stats && ev.stats.fixtureId) || ev.matchId || 0,
+                        matchId: ev.matchId || (ev.stats && ev.stats.fixtureId) || 0,
+                        sport: String(ev.sport || '').toLowerCase(),
+                        league: ev.league,
+                        country: ev.country,
+                        home: ev.home,
+                        away: ev.away,
+                        ts: ev.ts,
+                        url: ev.url,
+                        market: rec.market || rec.marketName,
+                        outcome: rec.outcome,
+                        odds: Number(rec.odds),
+                        p: estP,
+                        modelProbability: Math.round(estP * 1000) / 1000,
+                        confidenceScore: confScore,
+                        approvedMarketId: rec.approvedMarketId,
+                        approvedMarketName: rec.marketName || rec.market,
+                        canonicalOutcome: rec.canonicalOutcome || rec.outcome,
+                        period: rec.period || 'ft',
+                        side: rec.side || '',
+                        teamSide: rec.teamSide || '',
+                        dir: rec.dir || '',
+                        line: rec.line != null ? rec.line : null,
+                        marketId: rec.marketId || '',
+                        outcomeId: rec.outcomeId || '',
+                        specifier: rec.specifier || '',
+                        bookmakerVerified: true,
+                        aiDiscovered: true,
+                        aiRank: rec.rank,
+                        aiExplanation: rec.explanation || '',
+                        aiConfidence: rec.confidenceAssessment || 'medium',
+                        aiEvidenceStrength: evStr,
+                        rankedAlternatives: aiRes.analysis.recommendations,
+                        score: estP * (0.60 + 0.40 * confScore) + (rec.rank === 1 ? 0.04 : (rec.rank === 2 ? 0.02 : 0.01)),
+                        reason: rec.explanation || `AI-discovered ${ev.sport} market (${rec.marketName}: ${rec.outcome})`,
+                        facts: [],
+                      });
+                      if (ev.rejected) ev.rejected = '';
                     }
                   }
                 }
@@ -1938,6 +2011,17 @@ async function main() {
       }
     }
 
+    // Build ranked unused replacement pool for verified post-ranking transfer recovery
+    const selectedKeySet = new Set(selectedFixtureKeys);
+    const replacementPool = [...shortlistCands, ...overflowCands]
+      .filter((c) => {
+        if (!c || !c.home || !c.away || !c.market || !c.outcome) return false;
+        const fk = poolLedger.normalizeFixtureIdentity(c).fixtureKey;
+        return !fk || (!selectedKeySet.has(fk) && !excludedFixtureKeys.includes(fk));
+      })
+      .sort((a, b) => (b.score || 0) - (a.score || 0))
+      .slice(0, 30);
+
     // =========================================================================
     // STAGE G & H — PREPARING BETSLIP, GENERATING & VERIFYING SHARE CODE
     // =========================================================================
@@ -1948,6 +2032,8 @@ async function main() {
     state.booking = await bk.book(site, state.ticket.legs, bookDeadline, req.scope, req, {
       targetOdds: req.target,
       limitReached50: !!t.limitReached50,
+      replacementPool,
+      excludedFixtureKeys,
       onProgress: async (bStageKey, bLabel, addedCount, totalLegs, unavailCount = 0, liveOdds = 0, verifiedCount = 0) => {
         state.counts.selectionsAdded = addedCount || 0;
         state.counts.selectionsUnavailable = unavailCount || 0;
@@ -1963,9 +2049,51 @@ async function main() {
         } else if (bStageKey === 'verifying_share_code') {
           pct = 98;
         }
-        await setProgress(bStageKey, bLabel, allEvents.length, pct, true);
+        const forceTick = bStageKey === 'verifying_betslip' || bStageKey === 'verifying_share_code';
+        await setProgress(bStageKey, bLabel, allEvents.length, pct, forceTick);
       },
     });
+    // If verified replacement recovery substituted or topped up legs on BangBet,
+    // sync state.ticket.legs so ticket records & pool finalization match the exact verified slip 100%.
+    if (state.booking && state.booking.ok && Array.isArray(state.booking.finalLegs) && state.booking.finalLegs.length > 0 &&
+        ((Array.isArray(state.booking.replacedLegs) && state.booking.replacedLegs.length > 0) ||
+          state.booking.finalLegs.length !== state.ticket.legs.length)) {
+      state.ticket.legs = state.booking.finalLegs.map((c) => {
+        const srcEv = evByKey.get(c.evKey);
+        const st = (srcEv && srcEv.stats) || {};
+        const cats = st.categories || {};
+        return {
+          sport: c.sport, league: c.league, country: c.country, home: c.home, away: c.away, ts: c.ts,
+          fixtureId: c.fixtureId || st.fixtureId || (srcEv && srcEv.matchId) || 0,
+          seasonId: st.seasonId || c.seasonId || 0,
+          market: c.market, outcome: c.outcome, marketFamily: c.marketFamily || '',
+          approvedMarketId: c.approvedMarketId || '',
+          approvedMarketName: c.approvedMarketName || '',
+          canonicalOutcome: c.canonicalOutcome || '',
+          period: c.period || 'ft',
+          side: c.side || '',
+          teamSide: c.teamSide || '',
+          dir: c.dir || '',
+          line: c.line != null ? c.line : null,
+          yesNo: c.yesNo || '',
+          marketId: c.marketId || '',
+          outcomeId: c.outcomeId || '',
+          odds: c.odds,
+          p: Math.round((c.p <= 1 ? c.p * 100 : c.p) || 0),
+          modelProbability: c.modelProbability != null ? c.modelProbability : (c.p <= 1 ? Math.round(c.p * 1000) / 1000 : null),
+          confidenceScore: c.confidenceScore != null ? c.confidenceScore : null,
+          modelLimitation: c.modelLimitation || '',
+          highOddsVerification: c.highOddsVerification || null,
+          reason: c.reason || '', facts: c.facts || [], url: c.url || '',
+          statsStatus: (srcEv && srcEv.statsStatus) || c.statsStatus || st.status || 'unavailable',
+          statsSource: st.source || c.statsSource || '',
+          categoriesAvailable: Object.entries(cats).filter(([, v]) => v).map(([k]) => k),
+          categoriesMissing: Object.entries(cats).filter(([, v]) => !v).map(([k]) => k),
+        };
+      });
+      state.counts.selections = state.ticket.legs.length;
+      state.counts.accepted = state.ticket.legs.length;
+    }
     state.counts.selectionsAdded = state.booking.added || 0;
     state.counts.selectionsVerified = Array.isArray(state.booking.verifiedLegs) ? state.booking.verifiedLegs.length : 0;
     if (state.booking.total > 0) state.counts.liveBetslipCombinedOdds = state.booking.total;
@@ -2099,7 +2227,9 @@ async function main() {
       log('ERROR: Final terminal callback to Cloudflare Coordinator failed after all retries.');
       process.exitCode = 1;
     }
-    if (process.env.LOCAL_NO_GIST !== '1') await gist.prune(20).catch(() => {});
+    if (process.env.LOCAL_NO_GIST !== '1' && process.env.GH_TOKEN && (!cfClient.getConfig().enabled || process.env.FORCE_GIST_MIRROR === '1')) {
+      await gist.prune(20).catch(() => {});
+    }
     await site.close();
     if (gw) await gw.close().catch(() => {});
   }

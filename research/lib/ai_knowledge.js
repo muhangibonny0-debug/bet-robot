@@ -73,9 +73,17 @@ PERMANENT ICE HOCKEY STATISTICAL KNOWLEDGE GUIDE
 `,
 };
 
+const GENERIC_NON_FOOTBALL_GUIDE = `
+PERMANENT NON-FOOTBALL STATISTICAL KNOWLEDGE GUIDE
+- NEVER apply football market lists, football goal assumptions, or Poisson goal heuristics to non-football sports.
+- There is NO fixed predefined market allowlist for this sport: independently evaluate ALL live bookmaker markets offered for this fixture based on the sport's scoring rules, periods/overtime structure, available statistics, and risk.
+- Return noSelection: true when statistics are missing, weak, or contradictory.
+`;
+
 function getKnowledgeGuideForSport(sport) {
   const sp = String(sport || 'football').toLowerCase();
-  return (SPORT_GUIDES[sp] || SPORT_GUIDES.football).trim();
+  if (sp === 'football') return SPORT_GUIDES.football.trim();
+  return (SPORT_GUIDES[sp] || GENERIC_NON_FOOTBALL_GUIDE).trim();
 }
 
 module.exports = {

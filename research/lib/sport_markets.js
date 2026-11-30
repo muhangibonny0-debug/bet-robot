@@ -699,31 +699,77 @@ function isApprovedSportMarketId(sport, id) {
   return getApprovedIdsForSport(sp).includes(s);
 }
 
+function slugifyMarketTitle(sport, title) {
+  const sp = String(sport || 'sport').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const slug = norm(title || 'market').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 48) || 'market';
+  return `ai_${sp}_${slug}`;
+}
+
+function isLiveMarketBookable(m) {
+  if (!m || typeof m !== 'object') return false;
+  if (m.suspended === true || m.active === false) return false;
+  const st = String(m.status || '').toLowerCase();
+  if (st === 'suspended' || st === 'inactive' || st === 'closed' || st === 'settled') return false;
+  if (!Number.isFinite(Number(m.odds)) || Number(m.odds) <= 1.0 || Number(m.odds) >= 1000) return false;
+  return true;
+}
+
+function extractNumericLine(title, label) {
+  // Always inspect outcome label first (e.g. "Over 72.5", "-3.5") so period ordinals in
+  // market titles ("1st Half Total", "2nd Quarter") are never mistaken for the betting line.
+  const lbl = String(label || '').replace(/\b\d+(?:st|nd|rd|th)\b/gi, '');
+  const mLbl = lbl.match(/([+-]?\d+(?:\.\d+)?)/);
+  if (mLbl) return Number(mLbl[1]);
+  const ttl = String(title || '').replace(/\b\d+(?:st|nd|rd|th)\b/gi, '');
+  const mTtl = ttl.match(/([+-]?\d+(?:\.\d+)?)/);
+  return mTtl ? Number(mTtl[1]) : null;
+}
+
 // Find the exact clickable live DOM market outcome for a non-football leg.
+// Supports both known sport markets AND AI-discovered live bookmaker markets.
 function findMatchingLiveSportMarket(liveMarkets, leg) {
   if (!Array.isArray(liveMarkets) || !leg) return null;
   const sp = String(leg.sport || '').toLowerCase();
   const ev = { home: leg.home, away: leg.away };
+  const targetMarketId = leg.marketId != null ? String(leg.marketId) : '';
+  const targetOutcomeId = leg.outcomeId != null ? String(leg.outcomeId) : '';
   const targetId = leg.approvedMarketId || (matchSportMarket(sp, leg.market, leg.outcome, ev).approvedMarketId || '');
   const targetCanon = norm(leg.canonicalOutcome || '');
   const targetTitle = norm(leg.market || '');
   const targetOutcome = norm(leg.outcome || '');
+  const targetLine = leg.line != null && leg.line !== '' && Number.isFinite(Number(leg.line)) ? Number(leg.line) : null;
 
-  // Pass 1: exact sport approvedMarketId + canonicalOutcome
-  if (targetId) {
+  // Pass 0: exact bookmaker marketId + outcomeId match when present
+  if (targetMarketId && targetOutcomeId) {
     for (const m of liveMarkets) {
-      if (!m || m.i == null || m.i < 0) continue;
+      if (!m || m.i == null || m.i < 0 || !isLiveMarketBookable(m)) continue;
+      if (String(m.marketId || '') === targetMarketId && String(m.outcomeId || '') === targetOutcomeId) {
+        return m;
+      }
+    }
+  }
+
+  // Pass 1: exact sport approvedMarketId + canonicalOutcome (for known structured sport markets)
+  if (targetId && !targetId.startsWith('ai_')) {
+    for (const m of liveMarkets) {
+      if (!m || m.i == null || m.i < 0 || !isLiveMarketBookable(m)) continue;
       const ap = matchSportMarket(sp, m.title, m.label, ev);
       if (!ap || !ap.approved || ap.approvedMarketId !== targetId) continue;
       if (targetCanon && norm(ap.canonicalOutcome) === targetCanon) return m;
-      if (leg.side && ap.side === leg.side && (leg.line == null || Math.abs(Number(ap.line) - Number(leg.line)) < 0.01)) return m;
-      if (leg.dir && ap.dir === leg.dir && (leg.line == null || Math.abs(Number(ap.line) - Number(leg.line)) < 0.01) && (!leg.teamSide || ap.teamSide === leg.teamSide)) return m;
+      if (leg.side && ap.side === leg.side && (targetLine == null || (ap.line != null && Math.abs(Number(ap.line) - targetLine) < 0.01))) return m;
+      if (leg.dir && ap.dir === leg.dir && (targetLine == null || (ap.line != null && Math.abs(Number(ap.line) - targetLine) < 0.01)) && (!leg.teamSide || ap.teamSide === leg.teamSide)) return m;
     }
   }
-  // Pass 2: exact normalized heading + outcome fallback (strictly within same heading)
+
+  // Pass 2: exact normalized heading + outcome (+ line check if present) for AI-discovered & fallback non-football markets
   for (const m of liveMarkets) {
-    if (!m || m.i == null || m.i < 0) continue;
-    if (norm(m.title) === targetTitle && norm(m.label) === targetOutcome) return m;
+    if (!m || m.i == null || m.i < 0 || !isLiveMarketBookable(m)) continue;
+    if (norm(m.title) === targetTitle && norm(m.label) === targetOutcome) {
+      const mLine = m.line != null && Number.isFinite(Number(m.line)) ? Number(m.line) : extractNumericLine(m.title, m.label);
+      if (targetLine == null || mLine == null || Math.abs(mLine - targetLine) < 0.01) {
+        return m;
+      }
+    }
   }
   return null;
 }
@@ -733,6 +779,9 @@ module.exports = {
   getApprovedIdsForSport,
   getApprovedDefForSport,
   isApprovedSportMarketId,
+  slugifyMarketTitle,
+  isLiveMarketBookable,
+  extractNumericLine,
   matchSportMarket,
   findMatchingLiveSportMarket,
   evaluateSportMarket,

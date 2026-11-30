@@ -18,35 +18,82 @@ function getGroqKey() {
   return String(process.env.GROQ_API_KEY || '').trim();
 }
 
-// Build a compact, truthful list of available approved bookmaker markets for a fixture.
+// Build a compact, truthful list of available bookmaker markets for a fixture.
+// - Football: strictly limited to the user's predefined approved football market dictionary.
+// - Non-football sports: exposes ALL genuine, live, non-suspended bookmaker markets so the AI
+//   can independently discover, compare, rank, and select appropriate sport-specific markets.
 function summarizeAvailableMarkets(ev) {
   const sp = String((ev && ev.sport) || 'football').toLowerCase();
+  const isFootball = sp === 'football';
   const raw = Array.isArray(ev && ev.markets) ? ev.markets : [];
   const out = [];
   const seen = new Set();
   for (let idx = 0; idx < raw.length; idx++) {
     const m = raw[idx];
-    if (!m || !Number.isFinite(m.odds) || m.odds <= 1 || m.odds >= 1000) continue;
-    const ap = sp === 'football'
-      ? approvedMarkets.matchApprovedMarket(m.title, m.label, ev)
-      : sportMarkets.matchSportMarket(sp, m.title, m.label, ev);
-    if (!ap || !ap.approved) continue;
-    const key = `${ap.approvedMarketId}::${ap.canonicalOutcome}::${m.odds.toFixed(2)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({
-      liveMarketIndex: idx,
-      approvedMarketId: ap.approvedMarketId,
-      marketName: ap.marketName || m.title,
-      title: m.title,
-      outcome: m.label,
-      canonicalOutcome: ap.canonicalOutcome || '',
-      line: ap.line != null ? ap.line : (m.line != null ? m.line : null),
-      side: ap.side || '',
-      teamSide: ap.teamSide || '',
-      dir: ap.dir || '',
-      odds: Number(m.odds),
-    });
+    if (!m || !sportMarkets.isLiveMarketBookable(m)) continue;
+    const titleStr = String(m.title || '').trim();
+    const labelStr = String(m.label || '').trim();
+    if (!titleStr || !labelStr) continue;
+
+    if (isFootball) {
+      const ap = approvedMarkets.matchApprovedMarket(titleStr, labelStr, ev);
+      if (!ap || !ap.approved) continue;
+      const key = `${ap.approvedMarketId}::${ap.canonicalOutcome}::${Number(m.odds).toFixed(2)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        liveMarketIndex: idx,
+        approvedMarketId: ap.approvedMarketId,
+        marketName: ap.marketName || titleStr,
+        title: titleStr,
+        outcome: labelStr,
+        canonicalOutcome: ap.canonicalOutcome || '',
+        line: ap.line != null ? ap.line : (m.line != null ? m.line : null),
+        side: ap.side || '',
+        teamSide: ap.teamSide || '',
+        dir: ap.dir || '',
+        period: ap.period || 'ft',
+        marketId: m.marketId != null ? String(m.marketId) : '',
+        outcomeId: m.outcomeId != null ? String(m.outcomeId) : '',
+        specifier: m.specifier != null ? String(m.specifier) : '',
+        odds: Number(m.odds),
+        aiDiscovered: false,
+      });
+    } else {
+      // Non-football: NEVER reject live bookmaker markets for not being in a hard-coded allowlist.
+      // Optionally enrich with sportMarkets metadata if recognized, otherwise expose directly as AI-discoverable.
+      const ap = sportMarkets.matchSportMarket(sp, titleStr, labelStr, ev);
+      const marketIdKey = (ap && ap.approved)
+        ? ap.approvedMarketId
+        : sportMarkets.slugifyMarketTitle(sp, titleStr);
+      const canonOut = (ap && ap.approved && ap.canonicalOutcome)
+        ? ap.canonicalOutcome
+        : labelStr;
+      const lineVal = (ap && ap.approved && ap.line != null)
+        ? ap.line
+        : (m.line != null && Number.isFinite(Number(m.line)) ? Number(m.line) : sportMarkets.extractNumericLine(titleStr, labelStr));
+      const key = `${norm(titleStr)}::${norm(labelStr)}::${Number(m.odds).toFixed(2)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        liveMarketIndex: idx,
+        approvedMarketId: marketIdKey,
+        marketName: (ap && ap.approved && ap.marketName) ? ap.marketName : titleStr,
+        title: titleStr,
+        outcome: labelStr,
+        canonicalOutcome: canonOut,
+        line: lineVal,
+        side: (ap && ap.approved && ap.side) ? ap.side : '',
+        teamSide: (ap && ap.approved && ap.teamSide) ? ap.teamSide : '',
+        dir: (ap && ap.approved && ap.dir) ? ap.dir : '',
+        period: (ap && ap.approved && ap.period) ? ap.period : 'ft',
+        marketId: m.marketId != null ? String(m.marketId) : '',
+        outcomeId: m.outcomeId != null ? String(m.outcomeId) : '',
+        specifier: m.specifier != null ? String(m.specifier) : '',
+        odds: Number(m.odds),
+        aiDiscovered: !(ap && ap.approved),
+      });
+    }
   }
   return out;
 }
@@ -168,20 +215,20 @@ function compactStatsForPrompt(statsPacket) {
   };
 }
 
-function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45) {
+function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45, isFootball = true) {
   const list = Array.isArray(availableMarkets) ? availableMarkets : [];
-  // Keep balanced coverage across all offered approved market families while avoiding bloated longshot lines
+  // Keep balanced coverage across all offered market families while avoiding bloated longshot lines
   const filtered = list.filter((m) => m && Number.isFinite(m.odds) && m.odds >= 1.05 && m.odds <= 15);
   const src = filtered.length >= 6 ? filtered : list;
   const byFamily = new Map();
   for (const m of src) {
-    const id = m.approvedMarketId || 'other';
+    const id = m.approvedMarketId || norm(m.title) || 'other';
     if (!byFamily.has(id)) byFamily.set(id, []);
     byFamily.get(id).push(m);
   }
   const picked = [];
   const cap = Math.max(10, Number(maxCount) || 45);
-  // Round-robin across approved market IDs so every offered market family is represented
+  // Round-robin across market groups so every offered market family is represented
   let round = 0;
   while (picked.length < cap) {
     let added = false;
@@ -190,6 +237,7 @@ function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45) {
         const m = arr[round];
         const entry = {
           id: m.approvedMarketId,
+          ...(!isFootball ? { market: m.title } : {}),
           outcome: m.outcome,
           odds: m.odds,
         };
@@ -206,19 +254,19 @@ function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45) {
 
 function buildAnalystPrompt(ev, statsPacket, availableMarkets, opts = {}) {
   const sport = String((ev && ev.sport) || 'football').toLowerCase();
+  const isFootball = sport === 'football';
   const guide = getKnowledgeGuideForSport(sport);
   const maxMarkets = Number(opts.maxMarkets) || 45;
-  const compactMarkets = selectCompactMarketsForPrompt(availableMarkets, maxMarkets);
+  const compactMarkets = selectCompactMarketsForPrompt(availableMarkets, maxMarkets, isFootball);
   const offeredIds = new Set(compactMarkets.map((m) => m.id));
 
-  // Include compact market definitions ONLY for approved markets actually offered on this fixture
-  const catalogueSummary = sport === 'football'
+  // Football: strictly list only the user's predefined approved football markets actually offered.
+  // Non-football: list the distinct live bookmaker markets offered on this fixture — NO fixed market allowlist.
+  const catalogueSummary = isFootball
     ? approvedMarkets.listApprovedMarkets()
         .filter((m) => offeredIds.has(m.id))
         .map((m) => `${m.id}: ${m.name}`)
-    : (sportMarkets.SPORT_APPROVED_MARKETS[sport] || [])
-        .filter((m) => !offeredIds.size || offeredIds.has(m.id))
-        .map((m) => `${m.id}: ${m.name}`);
+    : [...new Map(availableMarkets.map((m) => [m.approvedMarketId, `${m.approvedMarketId}: ${m.title}`])).values()].slice(0, 35);
 
   const payload = {
     fixture: {
@@ -233,12 +281,17 @@ function buildAnalystPrompt(ev, statsPacket, availableMarkets, opts = {}) {
     markets: compactMarkets,
   };
 
+  const marketPolicyLine = isFootball
+    ? 'FOOTBALL MARKET POLICY: You MUST select ONLY from the offered approved football markets listed in `markets`. Never use unapproved football markets.'
+    : `NON-FOOTBALL (${sport.toUpperCase()}) INDEPENDENT MARKET POLICY: There is NO fixed predefined market list for ${sport}. Do NOT apply football market rules. Independently analyze the ${sport} fixture, available statistics, market structure, and risk across ALL live bookmaker markets offered in \`markets\`, and choose the strongest statistically supported live markets using their exact \`id\`, \`market\`, \`outcome\`, \`line\`, and \`odds\` from \`markets\`.`;
+
   const system = [
     'You are the BetRobot Statistical Analyst AI.',
-    'Use ONLY the supplied statistics and offered markets. NEVER invent stats, NEVER treat null/missing as 0, NEVER fabricate market IDs/odds.',
+    'Use ONLY the supplied statistics and offered live bookmaker markets. NEVER invent stats, NEVER treat null/missing as 0, NEVER fabricate market IDs, outcomes, lines, or odds.',
+    marketPolicyLine,
     'Return strictly valid JSON only (no markdown fences).',
     guide,
-    'OFFERED APPROVED MARKETS:',
+    isFootball ? 'OFFERED APPROVED FOOTBALL MARKETS:' : `OFFERED LIVE ${sport.toUpperCase()} BOOKMAKER MARKETS:`,
     catalogueSummary.join(' | '),
   ].join('\n\n');
 
@@ -277,14 +330,16 @@ function extractJsonObject(rawText) {
 
 function matchRecommendationToLiveMarket(rec, availableMarkets, ev) {
   if (!rec || typeof rec !== 'object' || !Array.isArray(availableMarkets)) return null;
+  const sp = String((ev && ev.sport) || 'football').toLowerCase();
+  const isFootball = sp === 'football';
   const targetId = String(rec.approvedMarketId || '').trim();
-  if (!targetId) return null;
+  const targetMarketName = norm(rec.marketName || rec.market || '');
   const targetCanon = norm(rec.canonicalOutcome || '');
   const targetOutcome = norm(rec.outcome || '');
   const targetLine = rec.line != null && rec.line !== '' && Number.isFinite(Number(rec.line)) ? Number(rec.line) : null;
 
   // 1) Exact approvedMarketId + canonicalOutcome (+ line if present)
-  if (targetCanon) {
+  if (targetId && targetCanon) {
     const hit = availableMarkets.find((m) =>
       m.approvedMarketId === targetId &&
       norm(m.canonicalOutcome) === targetCanon &&
@@ -294,7 +349,7 @@ function matchRecommendationToLiveMarket(rec, availableMarkets, ev) {
   }
 
   // 2) Exact approvedMarketId + outcome text (+ line if present)
-  if (targetOutcome) {
+  if (targetId && targetOutcome) {
     const hit = availableMarkets.find((m) =>
       m.approvedMarketId === targetId &&
       norm(m.outcome) === targetOutcome &&
@@ -303,17 +358,36 @@ function matchRecommendationToLiveMarket(rec, availableMarkets, ev) {
     if (hit) return hit;
   }
 
-  // 3) Re-parse rec.marketName + rec.outcome through approved dictionary to resolve canonicalOutcome
-  const sp = String((ev && ev.sport) || 'football').toLowerCase();
-  const parsed = sp === 'football'
-    ? approvedMarkets.matchApprovedMarket(rec.marketName || targetId, rec.outcome || '', ev || {})
-    : sportMarkets.matchSportMarket(sp, rec.marketName || targetId, rec.outcome || '', ev || {});
-  if (parsed && parsed.approved && parsed.approvedMarketId === targetId) {
-    const hit = availableMarkets.find((m) =>
-      m.approvedMarketId === targetId &&
-      norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome)
-    );
-    if (hit) return hit;
+  // 3) Re-parse rec.marketName + rec.outcome through sport-specific parser
+  if (isFootball && targetId) {
+    const parsed = approvedMarkets.matchApprovedMarket(rec.marketName || targetId, rec.outcome || '', ev || {});
+    if (parsed && parsed.approved && parsed.approvedMarketId === targetId) {
+      const hit = availableMarkets.find((m) =>
+        m.approvedMarketId === targetId &&
+        norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome)
+      );
+      if (hit) return hit;
+    }
+  } else if (!isFootball) {
+    // Non-football: allow matching by exact normalized live market title + outcome (+ line)
+    if (targetMarketName && targetOutcome) {
+      const hit = availableMarkets.find((m) =>
+        (norm(m.title) === targetMarketName || norm(m.marketName) === targetMarketName) &&
+        (norm(m.outcome) === targetOutcome || (targetCanon && norm(m.canonicalOutcome) === targetCanon)) &&
+        (targetLine == null || m.line == null || Math.abs(Number(m.line) - targetLine) < 0.01)
+      );
+      if (hit) return hit;
+    }
+    if (targetId) {
+      const parsed = sportMarkets.matchSportMarket(sp, rec.marketName || targetId, rec.outcome || '', ev || {});
+      if (parsed && parsed.approved && parsed.approvedMarketId === targetId) {
+        const hit = availableMarkets.find((m) =>
+          m.approvedMarketId === targetId &&
+          norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome)
+        );
+        if (hit) return hit;
+      }
+    }
   }
 
   return null;
@@ -326,9 +400,7 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
     return { valid: false, errors: ['Response is not a JSON object.'], cleaned: null };
   }
   const sp = String((ev && ev.sport) || 'football').toLowerCase();
-  const isApprovedId = (id) => (sp === 'football'
-    ? approvedMarkets.isApprovedMarketId(id)
-    : sportMarkets.isApprovedSportMarketId(sp, id));
+  const isFootball = sp === 'football';
 
   if (typeof parsed.statisticalEvidenceSummary !== 'string' || !parsed.statisticalEvidenceSummary.trim()) {
     errors.push('Missing statisticalEvidenceSummary.');
@@ -349,16 +421,25 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
   for (const r of rawRecs.slice(0, 3)) {
     if (!r || typeof r !== 'object') continue;
     const mid = String(r.approvedMarketId || '').trim();
-    if (!isApprovedId(mid)) {
-      rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: `unapproved_or_fabricated_market_id (${mid})` });
-      continue;
+    if (isFootball) {
+      if (!approvedMarkets.isApprovedMarketId(mid)) {
+        rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: `unapproved_or_fabricated_football_market_id (${mid})` });
+        continue;
+      }
+    } else {
+      // Non-football: football-only market IDs must NEVER contaminate non-football sports.
+      // Any genuine live bookmaker market offered in `availableMarkets` is allowed.
+      if (mid && approvedMarkets.isApprovedMarketId(mid)) {
+        rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: `football_market_id_rejected_for_${sp} (${mid})` });
+        continue;
+      }
     }
     const liveMatch = matchRecommendationToLiveMarket(r, availableMarkets, ev);
     if (!liveMatch) {
       rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: 'not_available_in_live_bookmaker_catalogue' });
       continue;
     }
-    const dedupeKey = `${liveMatch.approvedMarketId}::${liveMatch.canonicalOutcome}`;
+    const dedupeKey = `${liveMatch.approvedMarketId}::${norm(liveMatch.canonicalOutcome || liveMatch.outcome)}`;
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
@@ -376,6 +457,11 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
       side: liveMatch.side,
       teamSide: liveMatch.teamSide,
       dir: liveMatch.dir,
+      period: liveMatch.period || 'ft',
+      marketId: liveMatch.marketId || '',
+      outcomeId: liveMatch.outcomeId || '',
+      specifier: liveMatch.specifier || '',
+      aiDiscovered: Boolean(liveMatch.aiDiscovered),
       odds: liveMatch.odds, // Authoritative live bookmaker odds, never AI-invented
       liveMarketIndex: liveMatch.liveMarketIndex,
       explanation: String(r.explanation || '').trim() || 'Supported by collected fixture statistics.',
@@ -702,20 +788,27 @@ function resolveRankedSelectionWithFallback(analysis, liveMarkets, ev = {}) {
       continue;
     }
 
-    // Confirm raw live market object is still active & valid
+    // Confirm raw live market object is still active & valid (not suspended)
     const rawMarket = liveMarkets[liveMatch.liveMarketIndex];
-    if (!rawMarket || !Number.isFinite(rawMarket.odds) || rawMarket.odds <= 1) {
-      trace.attempts.push({ rank: rankNum, approvedMarketId: rec.approvedMarketId, outcome: rec.outcome, ok: false, reason: 'invalid_live_odds' });
+    if (!rawMarket || !sportMarkets.isLiveMarketBookable(rawMarket)) {
+      trace.attempts.push({ rank: rankNum, approvedMarketId: rec.approvedMarketId, outcome: rec.outcome, ok: false, reason: 'invalid_or_suspended_live_odds' });
       continue;
     }
 
-    // Double-check exact approved ID match
-    const recheck = sp === 'football'
-      ? approvedMarkets.matchApprovedMarket(rawMarket.title, rawMarket.label, ev)
-      : sportMarkets.matchSportMarket(sp, rawMarket.title, rawMarket.label, ev);
-    if (!recheck || !recheck.approved || recheck.approvedMarketId !== rec.approvedMarketId) {
-      trace.attempts.push({ rank: rankNum, approvedMarketId: rec.approvedMarketId, outcome: rec.outcome, ok: false, reason: 'market_identity_mismatch' });
-      continue;
+    // Double-check exact market identity:
+    // - Football: strictly verified against predefined football approved_markets dictionary.
+    // - Non-football: verified directly against live bookmaker market title/outcome/odds (no fixed allowlist).
+    if (sp === 'football') {
+      const recheck = approvedMarkets.matchApprovedMarket(rawMarket.title, rawMarket.label, ev);
+      if (!recheck || !recheck.approved || recheck.approvedMarketId !== rec.approvedMarketId) {
+        trace.attempts.push({ rank: rankNum, approvedMarketId: rec.approvedMarketId, outcome: rec.outcome, ok: false, reason: 'market_identity_mismatch' });
+        continue;
+      }
+    } else {
+      if (norm(rawMarket.title) !== norm(liveMatch.title) || norm(rawMarket.label) !== norm(liveMatch.outcome)) {
+        trace.attempts.push({ rank: rankNum, approvedMarketId: rec.approvedMarketId, outcome: rec.outcome, ok: false, reason: 'live_market_identity_mismatch' });
+        continue;
+      }
     }
 
     trace.selectedRank = rankNum;
@@ -726,12 +819,17 @@ function resolveRankedSelectionWithFallback(analysis, liveMarkets, ev = {}) {
         rank: rankNum,
         market: rawMarket.title,
         outcome: rawMarket.label,
-        odds: rawMarket.odds,
+        odds: Number(rawMarket.odds),
         canonicalOutcome: liveMatch.canonicalOutcome,
         line: liveMatch.line,
         side: liveMatch.side,
         teamSide: liveMatch.teamSide,
         dir: liveMatch.dir,
+        period: liveMatch.period || 'ft',
+        marketId: rawMarket.marketId != null ? String(rawMarket.marketId) : (liveMatch.marketId || ''),
+        outcomeId: rawMarket.outcomeId != null ? String(rawMarket.outcomeId) : (liveMatch.outcomeId || ''),
+        specifier: rawMarket.specifier != null ? String(rawMarket.specifier) : (liveMatch.specifier || ''),
+        aiDiscovered: Boolean(liveMatch.aiDiscovered),
       },
       liveMarket: rawMarket,
       trace,

@@ -498,13 +498,18 @@ async function fetchWorkflowRunStatus(env, runId, fetchFn = fetch) {
   if (!runId) return null;
   try {
     const res = await fetchFn(`${ghRepoBase(env)}/actions/runs/${runId}`, { headers: ghHeaders(env) });
+    if (res.status === 403 || res.status === 429) {
+      return { rateLimited: true, status: res.status };
+    }
     if (!res.ok) return null;
     const run = await res.json();
+    const updatedAtMs = Date.parse(run.updated_at || '') || 0;
     return {
       runId: run.id,
       status: run.status || '',
       conclusion: run.conclusion || null,
       htmlUrl: run.html_url || '',
+      updatedAtMs,
     };
   } catch (_) {
     return null;
@@ -612,7 +617,43 @@ async function writeJsonKv(kv, key, value, ttlSeconds = JOB_TTL_SECONDS) {
   await kv.put(key, JSON.stringify(value), opts);
 }
 
-async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
+function compactRecentJobSummary(job) {
+  if (!job || typeof job !== 'object' || !job.id) return null;
+  return {
+    id: job.id,
+    status: job.status || 'queued',
+    stage: job.stage || '',
+    started: job.started || 0,
+    updated: job.updated || 0,
+    poolId: job.poolId || '',
+    poolVersion: job.poolVersion || 1,
+    backendMode: job.backendMode || 'cloudflare_github_actions',
+    request: job.request || null,
+    progress: job.progress || null,
+    counts: job.counts || {},
+    ticket: job.ticket || null,
+    booking: job.booking || null,
+    error: job.error || '',
+  };
+}
+
+async function upsertRecentJobSummary(kv, job) {
+  const summary = compactRecentJobSummary(job);
+  if (!summary) return;
+  const existing = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
+  const filtered = (Array.isArray(existing) ? existing : []).filter((item) => {
+    const itemId = typeof item === 'string' ? item : (item && item.id);
+    return itemId && itemId !== summary.id;
+  });
+  const next = [summary, ...filtered].slice(0, 15);
+  await writeJsonKv(kv, RECENT_JOBS_KEY, next, POOL_TTL_SECONDS);
+}
+
+const GH_HEARTBEAT_FRESH_MS = 45 * 1000;
+const GH_STATUS_CHECK_COOLDOWN_MS = 60 * 1000;
+const GH_CALLBACK_GRACE_MS = 30 * 1000;
+
+async function reconcileActiveJob(env, fetchFn, nowMs = Date.now(), opts = {}) {
   const kv = env.BETBRAIN_JOBS;
   const activeMeta = await readJsonKv(kv, ACTIVE_KEY);
   if (!activeMeta || !activeMeta.id) return null;
@@ -626,16 +667,32 @@ async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
   const lastUpd = Number(job.updated || job.started || nowMs);
   const started = Number(job.started || nowMs);
 
-  // Check if GitHub Actions run already terminated abnormally
-  if (job.githubRun && job.githubRun.runId && env.GITHUB_DISPATCH_TOKEN) {
+  // Check if GitHub Actions run already terminated abnormally — ONLY when:
+  // 1) Runner heartbeat is not fresh (>45s since last callback, or forceGhCheck), AND
+  // 2) At least 60s elapsed since the previous GitHub API check (prevents HTTP 403 rate limits!).
+  const heartbeatStale = (nowMs - lastUpd) > GH_HEARTBEAT_FRESH_MS;
+  const ghCheckDue = (nowMs - Number(job.lastGhCheckMs || 0)) >= GH_STATUS_CHECK_COOLDOWN_MS;
+  if (job.githubRun && job.githubRun.runId && env.GITHUB_DISPATCH_TOKEN && (opts.forceGhCheck || (heartbeatStale && ghCheckDue))) {
     const ghRun = await fetchWorkflowRunStatus(env, job.githubRun.runId, fetchFn);
-    if (ghRun && ghRun.status === 'completed' && !TERMINAL_STATUSES.has(job.status)) {
+    if (ghRun && ghRun.rateLimited) {
+      // Back off 120s on GitHub HTTP 403/429 rate-limit responses; never falsely fail a running job.
+      job.lastGhCheckMs = nowMs + GH_STATUS_CHECK_COOLDOWN_MS;
+      await writeJsonKv(kv, `job:${job.id}`, job);
+    } else if (ghRun && ghRun.status === 'completed' && !TERMINAL_STATUSES.has(job.status)) {
+      const ghDoneAge = ghRun.updatedAtMs ? (nowMs - ghRun.updatedAtMs) : GH_CALLBACK_GRACE_MS + 1;
+      // Grace window for final terminal callback delivery when GitHub Actions exited with success
+      if (ghRun.conclusion === 'success' && ghDoneAge < GH_CALLBACK_GRACE_MS && (nowMs - lastUpd) < 90000) {
+        job.lastGhCheckMs = nowMs;
+        await writeJsonKv(kv, `job:${job.id}`, job);
+        return job;
+      }
       job.githubRun = { ...job.githubRun, ...ghRun };
       job.status = ghRun.conclusion === 'cancelled' ? 'cancelled' : 'failed';
       job.error = `GitHub Actions runner ended (${ghRun.conclusion || 'unknown'}) without reporting verified completion.`;
       job.stage = 'Runner stopped before verified completion';
       job.updated = nowMs;
       await writeJsonKv(kv, `job:${job.id}`, job);
+      await upsertRecentJobSummary(kv, job);
       if (job.poolId) {
         const pool = await readJsonKv(kv, `pool:${job.poolId}`);
         if (pool) {
@@ -645,6 +702,9 @@ async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
       }
       await kv.delete(ACTIVE_KEY);
       return null;
+    } else if (ghRun) {
+      job.lastGhCheckMs = nowMs;
+      await writeJsonKv(kv, `job:${job.id}`, job);
     }
   }
 
@@ -656,6 +716,7 @@ async function reconcileActiveJob(env, fetchFn, nowMs = Date.now()) {
     job.stage = 'Timed out — no runner heartbeat';
     job.updated = nowMs;
     await writeJsonKv(kv, `job:${job.id}`, job);
+    await upsertRecentJobSummary(kv, job);
     if (job.poolId) {
       const pool = await readJsonKv(kv, `pool:${job.poolId}`);
       if (pool) {
@@ -813,6 +874,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     await writeJsonKv(kv, `job:${id}`, merged);
     if (TERMINAL_STATUSES.has(finalStatus)) {
+      await upsertRecentJobSummary(kv, merged);
       const active = await readJsonKv(kv, ACTIVE_KEY);
       if (active && active.id === id) {
         await kv.delete(ACTIVE_KEY);
@@ -1135,9 +1197,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     await writeJsonKv(kv, `job:${id}`, jobRecord);
     await writeJsonKv(kv, ACTIVE_KEY, { id, started: nowMs, fingerprint: fp });
-    const recentList = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
-    const nextRecent = [id, ...recentList.filter((x) => x !== id)].slice(0, 15);
-    await writeJsonKv(kv, RECENT_JOBS_KEY, nextRecent, POOL_TTL_SECONDS);
+    await upsertRecentJobSummary(kv, jobRecord);
 
     return json({
       ok: true,
@@ -1152,14 +1212,23 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     }, 202);
   }
 
-  // GET /jobs/recent — recover active and completed jobs after phone offline/restart
+  // GET /jobs/recent — recover active and completed jobs in 1 KV read (compact summaries in meta:recent_jobs)
   if (request.method === 'GET' && pathname === '/jobs/recent') {
-    await reconcileActiveJob(env, fetchFn, nowMs);
-    const ids = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
+    const activeJob = await reconcileActiveJob(env, fetchFn, nowMs);
+    const stored = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
     const jobs = [];
-    for (const jid of (Array.isArray(ids) ? ids.slice(0, 15) : [])) {
-      const rec = await readJsonKv(kv, `job:${jid}`);
-      if (rec) jobs.push(rec);
+    for (const item of (Array.isArray(stored) ? stored.slice(0, 15) : [])) {
+      if (typeof item === 'string') {
+        // Legacy ID-only format fallback
+        const rec = await readJsonKv(kv, `job:${item}`);
+        if (rec) jobs.push(rec);
+      } else if (item && typeof item === 'object' && item.id) {
+        if (activeJob && activeJob.id === item.id) {
+          jobs.push(activeJob);
+        } else {
+          jobs.push(item);
+        }
+      }
     }
     return json({ ok: true, count: jobs.length, jobs }, 200);
   }
@@ -1171,17 +1240,20 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     let job = await readJsonKv(kv, `job:${id}`);
     if (!job) return json({ ok: false, error: 'Job not found.' }, 404);
 
-    // If still active, reconcile staleness and GitHub Actions run status
+    // If still active, only call GitHub / reconcile when heartbeat is stale or lookup cooldown elapsed
     if (!TERMINAL_STATUSES.has(job.status)) {
-      if (!job.githubRun || !job.githubRun.runId) {
+      const lastUpd = Number(job.updated || job.started || nowMs);
+      const lookupDue = (nowMs - Number(job.lastGhLookupMs || 0)) >= 30000;
+      if ((!job.githubRun || !job.githubRun.runId) && lookupDue && env.GITHUB_DISPATCH_TOKEN) {
         const foundRun = await lookupLatestWorkflowRun(env, job.started || nowMs, fetchFn);
-        if (foundRun) {
-          job.githubRun = foundRun;
-          await writeJsonKv(kv, `job:${id}`, job);
-        }
+        job.lastGhLookupMs = nowMs;
+        if (foundRun) job.githubRun = foundRun;
+        await writeJsonKv(kv, `job:${id}`, job);
       }
-      await reconcileActiveJob(env, fetchFn, nowMs);
-      job = (await readJsonKv(kv, `job:${id}`)) || job;
+      if ((nowMs - lastUpd) > GH_HEARTBEAT_FRESH_MS) {
+        await reconcileActiveJob(env, fetchFn, nowMs);
+        job = (await readJsonKv(kv, `job:${id}`)) || job;
+      }
     }
 
     return json(job, 200);
@@ -1232,6 +1304,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     job.stage = 'Cancelled by user.';
     job.updated = nowMs;
     await writeJsonKv(kv, `job:${id}`, job);
+    await upsertRecentJobSummary(kv, job);
     if (job.poolId) {
       const pool = await readJsonKv(kv, `pool:${job.poolId}`);
       if (pool) {
