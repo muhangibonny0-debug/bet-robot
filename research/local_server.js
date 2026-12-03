@@ -288,6 +288,42 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, cancelled: true });
   }
 
+  if (req.method === 'GET' && u.pathname === '/pools/active') {
+    const nowMs = Date.now();
+    const active = [];
+    try {
+      const files = fs.existsSync(POOL_DIR) ? fs.readdirSync(POOL_DIR).filter((f) => f.endsWith('.json') && f.startsWith('pool_')) : [];
+      for (const f of files) {
+        try {
+          const pool = JSON.parse(fs.readFileSync(path.join(POOL_DIR, f), 'utf8'));
+          if (!pool || !pool.poolId || poolLedger.isPoolExpired(pool, nowMs)) continue;
+          const slice = poolLedger.getAvailablePoolSlice(pool, nowMs);
+          const ident = pool.identity || {};
+          active.push({
+            poolId: pool.poolId,
+            poolVersion: Number(pool.poolVersion) || 1,
+            sports: Array.isArray(ident.sports) ? ident.sports : [],
+            startDate: ident.startDate || '',
+            endDate: ident.endDate || '',
+            scope: ident.scope || '',
+            totalFixtures: slice.totalFixtures,
+            usedCount: slice.usedCount,
+            unusedTotalCount: slice.unusedTotalCount,
+            cursor: slice.cursor,
+            expiresAt: Number(pool.expiresAt) || 0,
+          });
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return json(res, 200, {
+      ok: true,
+      hasActivePool: active.length > 0,
+      count: active.length,
+      pools: active,
+      checkedAt: nowMs,
+    });
+  }
+
   if (req.method === 'POST' && u.pathname === '/pools/clear') {
     let body = {};
     try {

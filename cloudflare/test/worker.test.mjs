@@ -591,3 +591,96 @@ test('Cloudflare Worker: POST /pools/clear deletes active master pools and point
   }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
   assert.equal(jobAfter.status, 200);
 });
+
+test('Cloudflare Worker: GET /pools/active reports live pool presence and allows 10 consecutive clear-and-research cycles cleanly', async () => {
+  const kv = createMemoryKv();
+  const env = makeEnv(kv);
+  let now = Date.UTC(2026, 11, 3, 9, 0, 0);
+  const kickoff = Date.UTC(2026, 11, 3, 18, 0, 0);
+  const mockFetch = async (url) => {
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+  };
+
+  for (let i = 1; i <= 10; i++) {
+    now += 60000;
+    // Before search: 0 active master pools
+    const preActive = await (await handleRequest(new Request('https://worker.test/pools/active', {
+      headers: { Authorization: 'Bearer test-client-secret-123' },
+    }), env, {}, { fetch: mockFetch, now: () => now })).json();
+    assert.equal(preActive.ok, true);
+    assert.equal(preActive.hasActivePool, false, `Cycle ${i}: expected 0 active pools before search`);
+    assert.equal(preActive.count, 0);
+
+    // Start fresh research job
+    const jobId = `job_repeat_${i}`;
+    const startRes = await handleRequest(new Request('https://worker.test/jobs', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: jobId, params: { sports: ['football'], scope: 'today', target: 20, appInitiated: true } }),
+    }), env, {}, { fetch: mockFetch, now: () => now });
+    assert.equal(startRes.status, 202, `Cycle ${i}: POST /jobs must succeed after clear`);
+    const started = await startRes.json();
+    assert.equal(started.poolReused, false, `Cycle ${i}: must build a fresh pool after clear`);
+
+    // Runner syncs pool -> GET /pools/active MUST show hasActivePool: true, count: 1
+    const syncRes = await handleRequest(new Request(`https://worker.test/pools/${started.poolId}/sync`, {
+      method: 'POST',
+      headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pool: {
+          poolId: started.poolId,
+          baseKey: started.poolId.replace(/^pool_/, '').replace(/_v\d+$/, ''),
+          poolVersion: 1,
+          cursor: 0,
+          identity: { sports: ['football'], startDate: '2026-12-03', endDate: '2026-12-03', scope: 'today' },
+          expiresAt: kickoff,
+          fixtures: [
+            { fixtureKey: `id:${500 + i}`, fixtureId: 500 + i, home: 'Arsenal', away: 'Chelsea', ts: kickoff, kickoffTs: kickoff, eligible: true, assigned: false, status: 'available' },
+          ],
+          tickets: [],
+          reservations: {},
+        },
+      }),
+    }), env, {}, { fetch: mockFetch, now: () => now });
+    assert.equal(syncRes.status, 200);
+
+    const midActive = await (await handleRequest(new Request('https://worker.test/pools/active', {
+      headers: { Authorization: 'Bearer test-client-secret-123' },
+    }), env, {}, { fetch: mockFetch, now: () => now })).json();
+    assert.equal(midActive.hasActivePool, true, `Cycle ${i}: GET /pools/active must show active pool`);
+    assert.equal(midActive.count, 1);
+    assert.equal(midActive.pools[0].totalFixtures, 1);
+
+    // Complete job
+    const doneRes = await handleRequest(new Request(`https://worker.test/jobs/${jobId}/progress`, {
+      method: 'POST',
+      headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        status: 'done',
+        poolId: started.poolId,
+        request: { target: 20 },
+        ticket: { total: 21.0, legs: [{ fixtureId: 500 + i, sport: 'football', home: 'Arsenal', away: 'Chelsea', market: '1X2', outcome: '1', approvedMarketId: 'match_result_1x2', odds: 21.0 }] },
+        booking: { ok: true, code: `REP${i}`, added: 1, total: 21.0, codeVerifiedIndependently: true, reconciliation: { ok: true } },
+      }),
+    }), env, {}, { fetch: mockFetch, now: () => now + 2000 });
+    assert.equal(doneRes.status, 200);
+
+    // Clear Master Research Pool -> GET /pools/active MUST immediately return hasActivePool: false
+    const clearRes = await handleRequest(new Request('https://worker.test/pools/clear', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    }), env, {}, { fetch: mockFetch, now: () => now + 3000 });
+    assert.equal(clearRes.status, 200);
+    const cleared = await clearRes.json();
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.cleared, true);
+
+    const postActive = await (await handleRequest(new Request('https://worker.test/pools/active', {
+      headers: { Authorization: 'Bearer test-client-secret-123' },
+    }), env, {}, { fetch: mockFetch, now: () => now + 4000 })).json();
+    assert.equal(postActive.hasActivePool, false, `Cycle ${i}: active pool must be 0 after clear`);
+    assert.equal(postActive.count, 0);
+  }
+});

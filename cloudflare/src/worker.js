@@ -1445,6 +1445,42 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     return json({ ok: true, exists: true, poolId: pool.poolId, summary: summarizePool(pool, nowMs) });
   }
 
+  // GET /pools/active — inspect whether any active non-expired master research pool(s) exist
+  // (used by BetBrain Settings -> Advanced & Diagnostics so the user can see live pool presence
+  // before and after clearing).
+  if (request.method === 'GET' && pathname === '/pools/active') {
+    const poolIndex = (await readJsonKv(kv, ACTIVE_POOLS_INDEX_KEY)) || { entries: [] };
+    const entries = Array.isArray(poolIndex.entries) ? poolIndex.entries : [];
+    const active = [];
+    for (const e of entries) {
+      if (!e || !e.poolId) continue;
+      const pool = await readJsonKv(kv, `pool:${e.poolId}`);
+      if (!pool || isWorkerPoolExpired(pool, nowMs)) continue;
+      const summary = summarizePool(pool, nowMs);
+      const ident = pool.identity || {};
+      active.push({
+        poolId: pool.poolId,
+        poolVersion: Number(pool.poolVersion) || 1,
+        sports: Array.isArray(ident.sports) ? ident.sports : [],
+        startDate: ident.startDate || '',
+        endDate: ident.endDate || '',
+        scope: ident.scope || '',
+        totalFixtures: summary.totalFixtures,
+        usedCount: summary.usedCount,
+        unusedTotalCount: summary.unusedTotalCount,
+        cursor: summary.cursor,
+        expiresAt: Number(pool.expiresAt) || 0,
+      });
+    }
+    return json({
+      ok: true,
+      hasActivePool: active.length > 0,
+      count: active.length,
+      pools: active,
+      checkedAt: nowMs,
+    });
+  }
+
   // GET /pools/:poolId — client read of a specific pool's rotation summary & ticket ledger
   const mClientPoolGet = /^\/pools\/([a-zA-Z0-9_-]+)$/.exec(pathname);
   if (request.method === 'GET' && mClientPoolGet) {
