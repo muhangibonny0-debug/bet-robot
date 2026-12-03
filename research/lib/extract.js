@@ -372,21 +372,26 @@ async function switchMarketTab(page, tabName) {
 
   try {
     if (await isAlreadyActive()) return true;
-    // Tag the exact matching swiper slide/title so Playwright can click it cleanly
+    // Tag the exact matching swiper slide/title (or partial match like "corner" -> "corners")
     const targetRect = await page.evaluate((wanted) => {
       document.querySelectorAll('[data-bb-tab="1"]').forEach((n) => n.removeAttribute('data-bb-tab'));
-      const candidates = [...document.querySelectorAll('.swiper-slide, .swiper-title')];
-      for (const el of candidates) {
-        const txt = (el.innerText || '').trim().toLowerCase().replace(/\s+/g, ' ');
-        if (txt !== wanted) continue;
-        const r = el.getBoundingClientRect();
-        if (r.height < 14 || r.height > 80 || r.top < 100 || r.top > 520) continue;
-        el.scrollIntoView({ inline: 'center', block: 'nearest' });
-        el.setAttribute('data-bb-tab', '1');
-        const r2 = el.getBoundingClientRect();
-        return { x: r2.left + r2.width / 2, y: r2.top + r2.height / 2, w: r2.width, h: r2.height };
-      }
-      return null;
+      const candidates = [...document.querySelectorAll('.swiper-slide, .swiper-title, [class*="tab-item" i], [role="tab"]')];
+      const findMatch = (strict) => {
+        for (const el of candidates) {
+          const txt = (el.innerText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (!txt || txt.length > 30) continue;
+          const ok = strict ? (txt === wanted) : (txt.includes(wanted) || wanted.includes(txt));
+          if (!ok) continue;
+          const r = el.getBoundingClientRect();
+          if (r.height < 14 || r.height > 80 || r.top < 80 || r.top > 560) continue;
+          el.scrollIntoView({ inline: 'center', block: 'nearest' });
+          el.setAttribute('data-bb-tab', '1');
+          const r2 = el.getBoundingClientRect();
+          return { x: r2.left + r2.width / 2, y: r2.top + r2.height / 2, w: r2.width, h: r2.height };
+        }
+        return null;
+      };
+      return findMatch(true) || findMatch(false);
     }, target).catch(() => null);
     if (!targetRect) return false;
 
@@ -453,7 +458,7 @@ function preferredMarketTabsForLeg(leg) {
     id === 'second_half_home_team_total' ||
     id === 'second_half_away_team_total'
   ) {
-    ['Half', 'All'].forEach(add);
+    ['Half', 'Halves', '1st Half', '2nd Half', 'Goals', 'All'].forEach(add);
     return out;
   }
   if (
@@ -677,7 +682,78 @@ async function markets(page, ev, opts = {}) {
     });
 }
 
+// Scroll down the active BangBet market tab step-by-step, expanding collapsed market accordions
+// and checking the DOM AT EACH SCROLL POSITION so virtualized or below-the-fold markets
+// (e.g. 1st/2nd Half Team Totals, Team Corners, Clean Sheet) are found and tagged with `data-bb`.
+async function findMarketInDomWithScroll(page, ev, findFn, leg = null) {
+  if (!page || typeof page.evaluate !== 'function' || typeof findFn !== 'function') return null;
+  const hints = [];
+  if (leg) {
+    for (const s of [leg.rawMarketName, leg.market, leg.resolvedMarketLabel, leg.selectedTeam]) {
+      const clean = String(s || '').trim().toLowerCase();
+      if (clean && clean.length >= 3) hints.push(clean);
+    }
+  }
+  const tryExpandMatchingHeaders = async () => {
+    await page.evaluate((hintList) => {
+      document.querySelectorAll('[aria-expanded="false"]').forEach((e) => {
+        try { e.click(); } catch (_) {}
+      });
+      if (!hintList.length) return;
+      // BangBet mobile accordions often use div/header elements without aria-expanded
+      for (const el of document.querySelectorAll('[class*="market-title" i], [class*="collapse" i], [class*="header" i], [class*="title" i]')) {
+        const txt = (el.innerText || '').trim().toLowerCase();
+        if (!txt || txt.length > 90) continue;
+        if (hintList.some((h) => txt.includes(h) || h.includes(txt))) {
+          const r = el.getBoundingClientRect();
+          if (r.height >= 18 && r.height <= 90 && r.width >= 80) {
+            // Only click if sibling/parent has no visible odds prices yet (collapsed accordion)
+            const parent = el.parentElement;
+            const pText = parent ? (parent.innerText || '') : '';
+            if (!/\b\d{1,3}\.\d{2}\b/.test(pText)) {
+              try { el.click(); } catch (_) {}
+            }
+          }
+        }
+      }
+    }, hints).catch(() => {});
+  };
+
+  let still = 0;
+  for (let step = 0; step < 22; step++) {
+    await tryExpandMatchingHeaders();
+    const list = await markets(page, ev, { domOnly: true });
+    const hit = findFn(list);
+    if (hit && hit.i >= 0) return hit;
+
+    const moved = await page.evaluate(() => {
+      const scrollables = Array.from(document.querySelectorAll('*'))
+        .filter((e) => e.scrollHeight > e.clientHeight + 80 && e.clientHeight > 180)
+        .sort((a, b) => b.scrollHeight - a.scrollHeight);
+      const target = scrollables[0];
+      let didMove = false;
+      if (target) {
+        const before = target.scrollTop;
+        target.scrollTop = Math.min(target.scrollHeight, before + Math.max(480, Math.floor(target.clientHeight * 0.85)));
+        didMove = target.scrollTop > before;
+      }
+      const y = window.scrollY;
+      window.scrollBy(0, Math.round(innerHeight * 0.85));
+      return didMove || window.scrollY > y;
+    }).catch(() => false);
+
+    if (!moved) {
+      still++;
+      if (still >= 2) break;
+    } else {
+      still = 0;
+    }
+    await sleep(220);
+  }
+  return null;
+}
+
 module.exports = {
   stats: (page, ev, opts) => require('./bbstats').stats(page, ev, parseStatsText, opts),
-  markets, openMarkets, expandAll, switchMarketTab, switchMarketTabForLeg, preferredMarketTabsForLeg, parseBangbetOddsApi, marketsFromNet, classify, parseStatsText,
+  markets, openMarkets, expandAll, findMarketInDomWithScroll, switchMarketTab, switchMarketTabForLeg, preferredMarketTabsForLeg, parseBangbetOddsApi, marketsFromNet, classify, parseStatsText,
 };

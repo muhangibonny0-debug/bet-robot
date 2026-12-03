@@ -326,8 +326,9 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
   let list = await ex.markets(page, ev, { domOnly: true });
   let m = findLive(list);
   // If the market lives on a non-default BangBet tab (e.g. Goals for Team Total,
-  // Corner for Corner 1X2, All for To Win Either Half / Any Team To Win / Basketball Team Total),
-  // try each preferred tab and re-read DOM markets until the exact clickable outcome is found.
+  // Half for 1H/2H markets, Corner for Corners, All for any remaining approved market)
+  // OR is collapsed/below the fold inside a virtualized mobile market list,
+  // switch tabs and scan step-by-step while scrolling.
   if ((!m || m.i < 0) && typeof ex.switchMarketTab === 'function') {
     const tabs = typeof ex.preferredMarketTabsForLeg === 'function'
       ? ex.preferredMarketTabsForLeg(leg)
@@ -339,13 +340,19 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
       list = await ex.markets(page, ev, { domOnly: true });
       m = findLive(list);
       if (m && m.i >= 0) break;
-      if (typeof ex.expandAll === 'function') {
+      if (typeof ex.findMarketInDomWithScroll === 'function') {
+        m = await ex.findMarketInDomWithScroll(page, ev, findLive, leg).catch(() => null);
+        if (m && m.i >= 0) break;
+      } else if (typeof ex.expandAll === 'function') {
         await ex.expandAll(page).catch(() => {});
         list = await ex.markets(page, ev, { domOnly: true });
         m = findLive(list);
         if (m && m.i >= 0) break;
       }
     }
+  }
+  if ((!m || m.i < 0) && typeof ex.findMarketInDomWithScroll === 'function') {
+    m = await ex.findMarketInDomWithScroll(page, ev, findLive, leg).catch(() => null);
   }
   if (!m) {
     diag.why = `the exact approved market "${leg.market} / ${leg.outcome}" is unavailable or suspended on BangBet`;
