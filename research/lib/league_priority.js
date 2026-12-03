@@ -179,9 +179,127 @@ function orderFixturesByLeaguePriority(events) {
   };
 }
 
+// Deterministic competition key combining sport, country, and league name.
+function competitionKeyForEvent(ev) {
+  const sp = String((ev && ev.sport) || 'football').toLowerCase().trim();
+  const comp = parseCompetitionIdentity(ev);
+  const name = norm(comp.fullName || comp.league || comp.country || 'unknown_competition');
+  return `${sp}::${name || 'unknown_competition'}`;
+}
+
+// Part 3.2 & 3.3: Rank all discovered professional competitions deterministically
+// (never excluding smaller professional leagues) and select 1 to 5 fixtures per
+// eligible competition so no single competition dominates the master research pool.
+// Continues down the ranked competition list until the research queue can fill up
+// to 100 qualified unique fixtures (plus bounded replacement depth for failed fixtures).
+function selectDiversifiedFixturesByCompetition(events, opts = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const maxPerComp = Math.max(1, Math.min(5, Number(opts.maxPerCompetition) || 5));
+  const targetPoolCapacity = Math.max(1, Number(opts.targetPoolCapacity) || 100);
+  const maxResearchQueue = Math.max(targetPoolCapacity, Number(opts.maxResearchQueue) || 260);
+
+  // Deduplicate input fixtures by unique fixture identity first
+  const seenFixture = new Set();
+  const uniqueEvents = [];
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue;
+    const fid = Number(ev.matchId || ev.fixtureId || 0);
+    const fk = fid > 0
+      ? `id:${fid}`
+      : (ev.eventId ? `ev:${ev.eventId}` : `t:${norm(ev.home)}|${norm(ev.away)}|${ev.ts || 0}`);
+    if (seenFixture.has(fk)) continue;
+    seenFixture.add(fk);
+    uniqueEvents.push(ev);
+  }
+
+  const orderedInfo = orderFixturesByLeaguePriority(uniqueEvents);
+  const groups = new Map(); // compKey -> { key, competitionName, tier, rankScore, bestOrder, fixtures: [] }
+  for (let i = 0; i < orderedInfo.ordered.length; i++) {
+    const ev = orderedInfo.ordered[i];
+    const key = competitionKeyForEvent(ev);
+    const lp = ev.leaguePriority || computeLeaguePriority(ev);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        competitionName: lp.competitionName || ev.league || 'Other Competition',
+        tier: lp.tier,
+        rankScore: lp.rankScore,
+        bestOrder: ev.msportOrder != null ? ev.msportOrder : (ev.leagueOrderIndex != null ? ev.leagueOrderIndex : i),
+        fixtures: [],
+      });
+    }
+    const g = groups.get(key);
+    g.fixtures.push(ev);
+  }
+
+  const rankedCompetitions = [...groups.values()].sort((a, b) => {
+    if (a.rankScore !== b.rankScore) return a.rankScore - b.rankScore;
+    if (a.bestOrder !== b.bestOrder) return a.bestOrder - b.bestOrder;
+    return a.competitionName.localeCompare(b.competitionName);
+  });
+
+  // Select 1..maxPerComp fixtures per competition (never forcing 5 when fewer exist),
+  // walking down the ranked competition list to maximize competition diversity.
+  const selected = [];
+  const overflow = [];
+  const competitionSummary = [];
+
+  for (const comp of rankedCompetitions) {
+    // Sort fixtures inside competition by earliest kickoff then MSport order
+    comp.fixtures.sort((a, b) => {
+      const ta = Number(a.ts) || 9e15;
+      const tb = Number(b.ts) || 9e15;
+      if (ta !== tb) return ta - tb;
+      const oa = a.msportOrder != null ? a.msportOrder : 9e9;
+      const ob = b.msportOrder != null ? b.msportOrder : 9e9;
+      return oa - ob;
+    });
+    const takeCount = Math.min(maxPerComp, comp.fixtures.length);
+    const primary = comp.fixtures.slice(0, takeCount);
+    const extra = comp.fixtures.slice(takeCount);
+
+    let addedForComp = 0;
+    for (const ev of primary) {
+      ev.competitionKey = comp.key;
+      if (selected.length < maxResearchQueue) {
+        selected.push(ev);
+        addedForComp++;
+      } else {
+        overflow.push(ev);
+      }
+    }
+    for (const ev of extra) {
+      ev.competitionKey = comp.key;
+      overflow.push(ev);
+    }
+
+    competitionSummary.push({
+      competitionKey: comp.key,
+      competitionName: comp.competitionName,
+      tier: comp.tier,
+      rankScore: comp.rankScore,
+      availableCount: comp.fixtures.length,
+      selectedCount: addedForComp,
+    });
+  }
+
+  return {
+    selected,
+    overflow,
+    totalDiscoveredUnique: uniqueEvents.length,
+    competitionsTotal: rankedCompetitions.length,
+    competitionsSelected: competitionSummary.filter((c) => c.selectedCount > 0).length,
+    maxPerCompetition: maxPerComp,
+    competitionSummary,
+    topCompetitionsSample: rankedCompetitions.slice(0, 10).map((c) => c.competitionName),
+  };
+}
+
 module.exports = {
   parseCompetitionIdentity,
   computeLeaguePriority,
   orderFixturesByLeaguePriority,
+  competitionKeyForEvent,
+  selectDiversifiedFixturesByCompetition,
   ESTABLISHED_TIERS,
 };

@@ -141,22 +141,23 @@ test('MSport <-> BangBet matcher matches by Sportradar ID or strict both-teams +
   assert.equal(wrongDate.matched, false);
 });
 
-test('Approved-market enforcement strictly rejects prohibited Asian Handicap away (-0.5) and unavailable/suspended markets', () => {
+test('Approved-market enforcement strictly rejects ALL handicap markets (Asian/European, +/-) and unavailable/suspended markets', () => {
   const ev = { home: 'Everton', away: 'Liverpool' };
 
   const negAh = approvedMarkets.matchApprovedMarket('Asian Handicap', 'away (-0.5)', ev);
   assert.equal(negAh.approved, false);
-  assert.equal(negAh.reason, 'prohibited_negative_asian_handicap');
+  assert.equal(negAh.reason, 'prohibited_handicap_market');
 
   const negAh1 = approvedMarkets.matchApprovedMarket('Asian Handicap', 'Home (-1.0)', ev);
   assert.equal(negAh1.approved, false);
+  assert.equal(negAh1.reason, 'prohibited_handicap_market');
 
   const posAh = approvedMarkets.matchApprovedMarket('Asian Handicap', 'away (+0.5)', ev);
-  assert.equal(posAh.approved, true);
-  assert.equal(posAh.approvedMarketId, 'asian_handicap_plus_0_5');
+  assert.equal(posAh.approved, false);
+  assert.equal(posAh.reason, 'prohibited_handicap_market');
 
   const slipCheck = book.verifySlipText('Everton vs Liverpool Asian Handicap away (-0.5) 1.85', [
-    { home: 'Everton', away: 'Liverpool', market: 'Asian Handicap', outcome: 'away (+0.5)', approvedMarketId: 'asian_handicap_plus_0_5', side: 'A', line: 0.5 },
+    { home: 'Everton', away: 'Liverpool', market: 'Double Chance', outcome: 'X2', approvedMarketId: 'double_chance', side: 'X2' },
   ]);
   assert.equal(slipCheck.ok, false);
 

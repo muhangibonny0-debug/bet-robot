@@ -17,7 +17,7 @@
 //   insufficient / unavailable with retrievedFields & missingFields.
 // =============================================================================
 
-const { sleep, norm } = require('./util');
+const { sleep, norm, sameTeam } = require('./util');
 const { isVirtualOrNonRealFixture, extractNumericMatchId } = require('./site');
 
 const MSPORT_ORIGIN = 'https://www.msport.com';
@@ -26,7 +26,7 @@ const MSPORT_API_BASE = 'https://www.msport.com/api/ug/facts-center/query/fronte
 const MSPORT_SR_KEY = '2bf1d295f2fa7b2716d4520cf5db47d5';
 const GISMO_BASE = 'https://widgets.fn.sportradar.com/common/en/Etc:UTC/gismo';
 
-const MAX_DISCOVERY_FIXTURES = 200;
+const MAX_DISCOVERY_FIXTURES = 500;
 
 const MSPORT_SPORT_IDS = Object.freeze({
   football: 'sr:sport:1',
@@ -296,15 +296,62 @@ function extractHistoricalH2H(versusPayload, homeUid, awayUid, homeName = '', aw
 
 // Pure parser combining all 4 ordinary H2H Gismo responses into the exact structured
 // MSport ordinary H2H object + compatibility fields for existing BetRobot analysis & AI.
-function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, versusRecent, fixture = {} }) {
+function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, versusRecent, fixture = {}, retrievedAtMs = null }) {
+  const tsRetrieved = Number.isFinite(Number(retrievedAtMs)) && Number(retrievedAtMs) > 0 ? Number(retrievedAtMs) : Date.now();
+  const retrievedAt = new Date(tsRetrieved).toISOString();
   const miData = getDocData(matchInfo);
   const match = (miData && miData.match) || {};
   const homeUid = Number((match.teams && match.teams.home && (match.teams.home.uid || match.teams.home._id)) || extractNumericId(fixture.homeTeamId) || 0);
   const awayUid = Number((match.teams && match.teams.away && (match.teams.away.uid || match.teams.away._id)) || extractNumericId(fixture.awayTeamId) || 0);
   const seasonId = Number(match._seasonid || 0);
-  const fixtureId = Number(match._id || fixture.matchId || 0);
-  const homeName = String((match.teams && match.teams.home && match.teams.home.name) || fixture.home || '').trim();
-  const awayName = String((match.teams && match.teams.away && match.teams.away.name) || fixture.away || '').trim();
+  const matchInfoId = Number(match._id || 0);
+  const expectedMatchId = Number(fixture.matchId || extractNumericId(fixture.eventId) || 0);
+  const fixtureId = matchInfoId || expectedMatchId || 0;
+  const miHomeName = String((match.teams && match.teams.home && match.teams.home.name) || '').trim();
+  const miAwayName = String((match.teams && match.teams.away && match.teams.away.name) || '').trim();
+  const homeName = miHomeName || String(fixture.home || '').trim();
+  const awayName = miAwayName || String(fixture.away || '').trim();
+
+  // Part 4(2) & 4(5): Validate that retrieved statistics belong to the correct fixture and teams.
+  const fixtureIdMismatch = Boolean(expectedMatchId && matchInfoId && expectedMatchId !== matchInfoId);
+  const teamMismatch = Boolean(
+    fixture.home && fixture.away && miHomeName && miAwayName &&
+    (!sameTeam(miHomeName, fixture.home) || !sameTeam(miAwayName, fixture.away))
+  );
+  if (fixtureIdMismatch || teamMismatch) {
+    return {
+      source: 'msport-ordinary-h2h',
+      view: 'H2H',
+      usedH2HNew: false,
+      retrievedAt,
+      retrievedAtMs: tsRetrieved,
+      fixtureId,
+      seasonId,
+      homeUid,
+      awayUid,
+      available: false,
+      status: 'mismatched',
+      mismatchReason: fixtureIdMismatch ? 'fixture_id_mismatch' : 'team_identity_mismatch',
+      teamIdentityVerified: false,
+      retrievedFields: [],
+      missingFields: ['leaguePosition', 'homeLast5Matches', 'awayLast5Matches', 'overallH2H', 'highestHistoricalWin', 'last5H2HMeetings'],
+      leaguePosition: null,
+      lastFiveMatches: { home: null, away: null },
+      overallH2H: null,
+      highestWin: null,
+      lastFiveH2HMeetings: [],
+      categories: { leagueTable: false, recentMatches: false, headToHead: false, teamIdentity: false },
+      homeForm: '',
+      awayForm: '',
+      homeFormPct: null,
+      awayFormPct: null,
+      homePos: null,
+      awayPos: null,
+      h2hHomeWins: null,
+      h2hDraws: null,
+      h2hAwayWins: null,
+    };
+  }
 
   const leaguePosition = (seasonId && homeUid && awayUid)
     ? extractLeaguePositions(liveTable, homeUid, awayUid, seasonId)
@@ -353,6 +400,9 @@ function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, vers
     source: 'msport-ordinary-h2h',
     view: 'H2H',
     usedH2HNew: false,
+    retrievedAt,
+    retrievedAtMs: tsRetrieved,
+    teamIdentityVerified: Boolean(homeUid && awayUid),
     fixtureId,
     seasonId,
     homeUid,

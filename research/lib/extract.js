@@ -254,7 +254,7 @@ const MKT_JS = () => {
             if (colHeads.length === sameRow.length && colIdx >= 0) {
               const colName = colHeads[colIdx];
               label = rowLine ? `${colName} ${rowLine}` : colName;
-            } else if (rowLine && sameRow.length === 2 && /total|over|under|goal|corner|card/i.test(head)) {
+            } else if (rowLine && sameRow.length === 2 && /total|over|under|goal|corner|card|set|run|point/i.test(head)) {
               label = `${colIdx === 0 ? 'over' : 'under'} ${rowLine}`;
             } else if (rowLine && sameRow.length === 2 && /handicap/i.test(head)) {
               label = `${colIdx === 0 ? 'home' : 'away'} ${rowLine}`;
@@ -312,6 +312,9 @@ function parseBangbetOddsApi(net, ev = {}) {
             const key = `${norm(title)}|${norm(label)}|${price.toFixed(2)}`;
             if (seen.has(key)) continue;
             seen.add(key);
+            const specStr = String(m.specifiers || o.specifiers || '');
+            const mktIdStr = m.id != null ? String(m.id) : (m.marketId != null ? String(m.marketId) : (group.id != null ? String(group.id) : ''));
+            const outIdStr = o.id != null ? String(o.id) : (o.outcomeId != null ? String(o.outcomeId) : '');
             out.push({
               i: -1,
               title,
@@ -319,8 +322,11 @@ function parseBangbetOddsApi(net, ev = {}) {
               odds: price,
               pos: -1,
               source: 'bangbet_odds_api',
+              marketId: mktIdStr,
+              outcomeId: outIdStr,
+              specifier: specStr,
+              specifiers: specStr,
               marketGroups: groups.length ? groups : ['All'],
-              specifiers: String(m.specifiers || ''),
             });
           }
         }
@@ -415,13 +421,67 @@ async function switchMarketTab(page, tabName) {
 }
 
 function preferredMarketTabsForLeg(leg) {
+  const out = [];
+  const add = (t) => {
+    const s = String(t || '').trim();
+    if (s && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  };
+  if (leg && Array.isArray(leg.marketGroups)) {
+    for (const g of leg.marketGroups) add(g);
+  }
   const id = (leg && leg.approvedMarketId) || '';
-  if (id === 'team_total' || id === 'team_total_over_0_5' || id === 'btts_no' || id === 'to_score_in_both_halves_no') return ['Goals', 'All'];
-  if (id === 'corner_1x2') return ['Corner', 'All'];
-  if (id === 'to_win_either_half' || id === 'first_half_total_over_0_5' || id === 'second_half_total_over_0_5' || id === 'first_half_double_chance' || id === 'highest_scoring_half_second') return ['Half', 'All'];
-  if (id === 'asian_handicap_plus_0_5' || id === 'asian_handicap_plus_1' || id === 'draw_no_bet') return ['Main', 'All'];
-  if (id === 'any_team_to_win') return ['All'];
-  return ['All', 'Main'];
+  if (
+    id === 'total_corners' ||
+    id === 'corner_1x2' ||
+    id === 'home_team_total_corners' ||
+    id === 'away_team_total_corners'
+  ) {
+    ['Corner', 'Corners', 'All'].forEach(add);
+    return out;
+  }
+  if (
+    id === 'first_half_1x2' ||
+    id === 'first_half_double_chance' ||
+    id === 'first_half_total' ||
+    id === 'first_half_btts' ||
+    id === 'first_half_home_team_total' ||
+    id === 'first_half_away_team_total' ||
+    id === 'second_half_1x2' ||
+    id === 'second_half_double_chance' ||
+    id === 'second_half_total' ||
+    id === 'second_half_btts' ||
+    id === 'second_half_home_team_total' ||
+    id === 'second_half_away_team_total'
+  ) {
+    ['Half', 'All'].forEach(add);
+    return out;
+  }
+  if (
+    id === 'home_team_total' ||
+    id === 'away_team_total' ||
+    id === 'home_clean_sheet' ||
+    id === 'away_clean_sheet' ||
+    id === 'home_score_both_halves' ||
+    id === 'away_score_both_halves' ||
+    id === 'home_win_to_nil' ||
+    id === 'away_win_to_nil'
+  ) {
+    ['Goals', 'Main', 'All'].forEach(add);
+    return out;
+  }
+  if (
+    id === 'match_result_1x2' ||
+    id === 'double_chance' ||
+    id === 'draw_no_bet' ||
+    id === 'match_result_1x2_1up' ||
+    id === 'total_goals' ||
+    id === 'btts'
+  ) {
+    ['Main', 'Goals', 'All'].forEach(add);
+    return out;
+  }
+  ['All', 'Main'].forEach(add);
+  return out;
 }
 
 async function switchMarketTabForLeg(page, leg) {
@@ -559,18 +619,32 @@ async function markets(page, ev, opts = {}) {
       if (!list.length) {
         list = netMarkets;
       } else {
+        const domByKey = new Map();
         const domKeys = new Set();
         for (const dm of list) {
           const dap = matchMarketForEvent(dm.title, dm.label, ev);
           if (dap && dap.approved) {
-            domKeys.add(`ap:${dap.approvedMarketId}:${dap.canonicalOutcome}`);
+            const ak = `ap:${dap.approvedMarketId}:${dap.canonicalOutcome}`;
+            domKeys.add(ak);
+            if (!domByKey.has(ak)) domByKey.set(ak, dm);
           }
-          domKeys.add(`raw:${norm(dm.title)}|${norm(dm.label)}`);
+          const rk = `raw:${norm(dm.title)}|${norm(dm.label)}`;
+          domKeys.add(rk);
+          if (!domByKey.has(rk)) domByKey.set(rk, dm);
         }
         for (const nm of netMarkets) {
           const nap = matchMarketForEvent(nm.title, nm.label, ev);
           const apKey = nap && nap.approved ? `ap:${nap.approvedMarketId}:${nap.canonicalOutcome}` : '';
           const rawKey = `raw:${norm(nm.title)}|${norm(nm.label)}`;
+          const existingDom = (apKey && domByKey.get(apKey)) || domByKey.get(rawKey);
+          if (existingDom) {
+            // Enrich clickable DOM entry with authoritative BangBet API identifiers & tab groups
+            if (!existingDom.marketId && nm.marketId) existingDom.marketId = nm.marketId;
+            if (!existingDom.outcomeId && nm.outcomeId) existingDom.outcomeId = nm.outcomeId;
+            if (!existingDom.specifier && nm.specifier) existingDom.specifier = nm.specifier;
+            if (!existingDom.marketGroups && nm.marketGroups) existingDom.marketGroups = nm.marketGroups;
+            continue;
+          }
           if ((apKey && domKeys.has(apKey)) || domKeys.has(rawKey)) continue;
           if (apKey) domKeys.add(apKey);
           domKeys.add(rawKey);
@@ -590,6 +664,14 @@ async function markets(page, ev, opts = {}) {
         approved: !!ap.approved,
         approvedMarketId: ap.approved ? ap.approvedMarketId : '',
         approvedMarketName: ap.approved ? ap.marketName : '',
+        ...(ap.approved && ap.resolvedMarketLabel ? { resolvedMarketLabel: ap.resolvedMarketLabel } : {}),
+        ...(ap.approved && ap.earlyWinRule ? { earlyWinRule: ap.earlyWinRule } : {}),
+        ...(ap.approved && ap.period ? { period: ap.period } : {}),
+        ...(ap.approved && ap.teamSide ? { teamSide: ap.teamSide } : {}),
+        ...(ap.approved && ap.selectedTeam ? { selectedTeam: ap.selectedTeam } : {}),
+        ...(ap.approved && ap.line != null ? { line: ap.line } : {}),
+        ...(ap.approved && ap.dir ? { dir: ap.dir } : {}),
+        ...(ap.approved && ap.yesNo ? { yesNo: ap.yesNo } : {}),
         canonicalOutcome: ap.approved ? ap.canonicalOutcome : '',
       };
     });

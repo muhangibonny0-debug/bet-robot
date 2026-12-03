@@ -490,19 +490,25 @@ function isExpandedDateRange(dateScope) {
   return false;
 }
 
+const MASTER_POOL_MAX_CAPACITY = 100;
+
 function getPoolLimitsForScope(dateScope) {
   const multiDay = isExpandedDateRange(dateScope);
   return {
     multiDay,
-    discoveryCap: 200,
-    researchScopeLimit: multiDay ? 200 : 100,
-    initialShortlistLimit: multiDay ? 100 : 50,
+    discoveryCap: 500,
+    masterPoolMaxCapacity: MASTER_POOL_MAX_CAPACITY,
+    researchScopeLimit: MASTER_POOL_MAX_CAPACITY,
+    initialShortlistLimit: MASTER_POOL_MAX_CAPACITY,
+    minPerCompetition: 1,
+    maxPerCompetition: 5,
   };
 }
 
 module.exports = {
   KAMPALA_TZ,
   KAMPALA_OFFSET_MS,
+  MASTER_POOL_MAX_CAPACITY,
   kampalaParts,
   kampalaYmd,
   parseYmdParts,

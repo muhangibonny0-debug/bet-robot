@@ -40,18 +40,19 @@ function makeCandidate(idx, opts = {}) {
   };
 }
 
-test('Research limits: Today = 100 scope / 50 shortlist; Multi-day (2+, Weekend, 7d, 30d, Custom) = 200 scope / 100 shortlist', () => {
+test('Research limits: Master research pool capacity is fixed at 100 qualified fixtures (independent of odds) with 1-5 competition diversity cap', () => {
   const nowMs = Date.UTC(2026, 10, 29, 10, 0, 0); // 2026-11-29 13:00 Kampala (Sunday)
   const todayScope = dates.resolveDateScope({ scope: 'today' }, nowMs);
   const todayLimits = dates.getPoolLimitsForScope(todayScope);
   assert.equal(todayLimits.multiDay, false);
-  assert.equal(todayLimits.discoveryCap, 200);
-  assert.equal(todayLimits.researchScopeLimit, 100);
-  assert.equal(todayLimits.initialShortlistLimit, 50);
+  assert.equal(todayLimits.discoveryCap, 500);
+  assert.equal(todayLimits.masterPoolMaxCapacity, 100);
+  assert.equal(todayLimits.initialShortlistLimit, 100);
+  assert.equal(todayLimits.maxPerCompetition, 5);
 
   const tomScope = dates.resolveDateScope({ scope: 'tomorrow' }, nowMs);
-  assert.equal(dates.getPoolLimitsForScope(tomScope).researchScopeLimit, 100);
-  assert.equal(dates.getPoolLimitsForScope(tomScope).initialShortlistLimit, 50);
+  assert.equal(dates.getPoolLimitsForScope(tomScope).masterPoolMaxCapacity, 100);
+  assert.equal(dates.getPoolLimitsForScope(tomScope).initialShortlistLimit, 100);
 
   for (const req of [
     { scope: 'range', dateFrom: '2026-11-29', dateTo: '2026-11-30' }, // Today and tomorrow
@@ -64,9 +65,10 @@ test('Research limits: Today = 100 scope / 50 shortlist; Multi-day (2+, Weekend,
     const ds = dates.resolveDateScope(req, nowMs);
     const lim = dates.getPoolLimitsForScope(ds);
     assert.equal(lim.multiDay, true, `Expected multiDay for ${JSON.stringify(req)}`);
-    assert.equal(lim.discoveryCap, 200);
-    assert.equal(lim.researchScopeLimit, 200);
+    assert.equal(lim.discoveryCap, 500);
+    assert.equal(lim.masterPoolMaxCapacity, 100);
     assert.equal(lim.initialShortlistLimit, 100);
+    assert.equal(lim.maxPerCompetition, 5);
   }
 });
 
@@ -184,7 +186,7 @@ test('Pool identity separates sports/date ranges, reuses same pool across differ
   assert.notEqual(p1.baseKey, pMulti.baseKey, 'Multi-sport must have its own pool');
 });
 
-test('Consecutive distinct tickets (1st, 2nd, 3rd) never repeat fixtures, survive restart via FilePoolStore, and expand shortlist safely when exhausted', () => {
+test('Consecutive distinct tickets (1st, 2nd, 3rd, 4th, 5th) never repeat fixtures and survive restart via FilePoolStore', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'betrobot-pool-test-'));
   try {
     const store = new poolLedger.FilePoolStore(tmpDir);
@@ -192,22 +194,24 @@ test('Consecutive distinct tickets (1st, 2nd, 3rd) never repeat fixtures, surviv
     const dsToday = dates.resolveDateScope({ scope: 'today' }, nowMs);
     const poolIdInfo = poolLedger.computePoolIdentity({ sports: ['football'], scope: 'today' }, dsToday, 1);
 
-    // 70 qualifying fixtures from 100 Today scope -> 50 shortlist + 20 overflow
-    const allCands = Array.from({ length: 70 }, (_, i) => makeCandidate(i + 1, { odds: 1.50, score: 0.95 - i * 0.002 }));
+    // 70 qualifying fixtures across 20 competitions (<= 5 per competition) -> 70 in master pool (capped at 100)
+    const allCands = Array.from({ length: 70 }, (_, i) => makeCandidate(i + 1, {
+      league: `League_${Math.floor(i / 4)}`,
+      odds: 1.50,
+      score: 0.95 - i * 0.002,
+    }));
     const pool = poolLedger.buildRankedFixturePool({
       poolIdentity: poolIdInfo,
       qualifyingCandidates: allCands,
       nowMs,
     });
-    assert.equal(pool.shortlistCount, 50);
-    assert.equal(pool.overflowCount, 20);
+    assert.equal(pool.shortlistCount, 70);
+    assert.equal(pool.overflowCount, 0);
     store.savePool(pool);
 
     const finalizedFixtures = new Set();
 
-    // Generate 5 consecutive tickets (each ~12 legs @ 1.50 -> ~129.75 >= 100 target)
-    // First 4 tickets use 48 of 50 shortlist fixtures; 5th ticket triggers safe shortlist expansion into overflow!
-    let expandedTriggered = false;
+    // Generate 5 consecutive tickets (each 12 legs @ 1.50 -> ~129.75 >= 100 target)
     for (let tNum = 1; tNum <= 5; tNum++) {
       // Reload from disk every time to simulate app/runner restart!
       const reloadedStore = new poolLedger.FilePoolStore(tmpDir);
@@ -215,25 +219,13 @@ test('Consecutive distinct tickets (1st, 2nd, 3rd) never repeat fixtures, surviv
       assert.ok(livePool);
 
       const slice = poolLedger.getAvailablePoolSlice(livePool, nowMs + tNum * 1000);
-      let shortlistCands = slice.unusedShortlist.flatMap((f) => f.bestCandidates);
-      const overflowCands = slice.unusedOverflow.flatMap((f) => f.bestCandidates);
+      const shortlistCands = slice.unusedShortlist.flatMap((f) => f.bestCandidates);
 
-      let built = tk.build(shortlistCands, {
+      const built = tk.build(shortlistCands, {
         target: 100,
         excludedFixtureKeys: slice.usedFixtureKeys,
         strictDistinctFixtures: true,
       });
-
-      if (!built.bookable && overflowCands.length > 0) {
-        const exp = poolLedger.expandShortlist(livePool, 0, nowMs + tNum * 1000);
-        assert.equal(exp.expanded, true);
-        expandedTriggered = true;
-        built = tk.build([...shortlistCands, ...overflowCands], {
-          target: 100,
-          excludedFixtureKeys: slice.usedFixtureKeys,
-          strictDistinctFixtures: true,
-        });
-      }
 
       assert.equal(built.bookable, true, `Ticket ${tNum} should be bookable`);
       assert.ok(built.total >= 100, `Ticket ${tNum} odds ${built.total} >= 100`);
@@ -278,7 +270,6 @@ test('Consecutive distinct tickets (1st, 2nd, 3rd) never repeat fixtures, surviv
       reloadedStore.savePool(livePool);
     }
 
-    assert.equal(expandedTriggered, true, 'Today shortlist (50) must safely expand into overflow (51..70) when exhausted');
     assert.equal(finalizedFixtures.size, 60, '5 tickets x 12 legs = 60 completely distinct fixtures');
 
     // Ticket 6 only has 10 unused fixtures left (1.50^10 = 57.66 < 100) -> pool exhausted!
@@ -300,11 +291,15 @@ test('Failed/cancelled ticket releases reservations and expired reservations rec
   const nowMs = Date.UTC(2026, 10, 29, 10, 0, 0);
   const ds = dates.resolveDateScope({ scope: 'next7days' }, nowMs);
   const idInfo = poolLedger.computePoolIdentity({ sports: ['football'], scope: 'next7days' }, ds, 1);
-  // Multi-day pool: 130 fixtures -> 100 shortlist + 30 overflow
-  const cands = Array.from({ length: 130 }, (_, i) => makeCandidate(i + 1, { odds: 1.50 }));
+  // Master pool strictly capped at 100 qualified unique fixtures (even when 130 across 30 leagues qualify)
+  const cands = Array.from({ length: 130 }, (_, i) => makeCandidate(i + 1, {
+    league: `League_${Math.floor(i / 5)}`,
+    odds: 1.50,
+  }));
   const pool = poolLedger.buildRankedFixturePool({ poolIdentity: idInfo, qualifyingCandidates: cands, nowMs });
   assert.equal(pool.shortlistCount, 100);
-  assert.equal(pool.overflowCount, 30);
+  assert.equal(pool.overflowCount, 0);
+  assert.equal(pool.fixtures.length, 100);
 
   // Reserve 5 fixtures for a job that fails -> release returns all 5 to available
   const keys = pool.fixtures.slice(0, 5).map((f) => f.fixtureKey);
@@ -326,10 +321,10 @@ test('Failed/cancelled ticket releases reservations and expired reservations rec
   assert.equal(afterExpiry.unusedShortlist.length, 100);
 });
 
-test('Ticket integrity protections remain enforced: prohibited markets, negative handicaps, and partial slip rejection', () => {
-  // Prohibited negative handicap must be rejected
+test('Ticket integrity protections remain enforced: prohibited markets, ALL handicaps, and partial slip rejection', () => {
+  // ALL handicap markets (negative or positive) must be rejected on football
   assert.equal(approvedMarkets.matchApprovedMarket('Asian Handicap', 'Away -0.5', { home: 'Arsenal', away: 'Chelsea' }).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Asian Handicap', 'Home +0.5', { home: 'Arsenal', away: 'Chelsea' }).approved, true);
+  assert.equal(approvedMarkets.matchApprovedMarket('Asian Handicap', 'Home +0.5', { home: 'Arsenal', away: 'Chelsea' }).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Correct Score', '2-1', { home: 'Arsenal', away: 'Chelsea' }).approved, false);
 
   // Reconciliation catches missing leg / target odds drop

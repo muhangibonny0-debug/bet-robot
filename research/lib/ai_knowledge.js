@@ -28,16 +28,17 @@ PERMANENT FOOTBALL STATISTICAL KNOWLEDGE GUIDE (BANGBET / SPORTRADAR)
 - Team Statistics Comparison (both teams):
   * Matches played (sample size), Win %, Total goals scored, Avg goals scored, Avg goals conceded, BTTS %, Over 1.5 %, Over 2.5 %, First-Half Over 0.5 %, First-Half Over 1.5 %, Yellow cards, Total cards (incl. red), Corners avg.
 - First-Half vs Second-Half Indicators:
-  * Use genuine 1H and 2H scoring rates, HT WIN %, HT Over 0.5 %, HT Over 1.5 % for half markets (1st Half Total Over 0.5, 2nd Half Total Over 0.5, 1st Half Double Chance, To Win Either Half, To Score In Both Halves - No, Highest Scoring Half - Second Half).
+  * Use genuine 1H and 2H scoring rates, HT WIN %, HT Over 0.5 %, HT Over 1.5 % for half markets (First-Half 1X2, First-Half Double Chance, First-Half Total, First-Half BTTS, First-Half Home/Away Team Total, Second-Half 1X2, Second-Half Double Chance, Second-Half Total, Second-Half BTTS, Second-Half Home/Away Team Total, and Home/Away Team To Score In Both Halves).
   * Never assume 1H and 2H scoring are identical without half-specific statistics.
 
-2. DATA QUALITY, SAMPLE SIZE & CONTRADICTION RULES
+2. DATA QUALITY, SAMPLE SIZE & STRICT MARKET IDENTITY RULES
 - Missing values are MISSING, never zero. Never invent or guess missing statistics.
 - Small sample sizes (< 5 matches) reduce confidence; state sample limitations explicitly.
-- Corners markets (Corner 1X2) MUST use actual corner statistics per side. NEVER use goal statistics as a substitute for corner evidence.
-- Cards evidence uses yellow/total card averages, not goals.
+- Corners markets (Total Corners, Corner 1X2, Home Team Total Corners, Away Team Total Corners) MUST use actual corner statistics. NEVER use goal statistics as a substitute for corner evidence.
+- STRICT 30-MARKET WHITELIST & HANDICAP PROHIBITION: Only the 30 approved football markets are allowed. NEVER recommend or invent Asian Handicap, European Handicap, spread, first goal, last goal, HT/FT, 2UP, odd/even, or any unapproved market.
+- DYNAMIC TEAM IDENTITY: Always preserve the exact Home/Away team identity from the supplied candidate options (never return generic "Team to score in both halves" without the actual team).
 - If evidence is contradictory, insufficient, or missing key required stats for all available markets, you MUST return noSelection: true with a clear noSelectionReason. Never force a pick.
-- Do not rank markets solely because odds are high. Do not rank multiple highly correlated markets (e.g. 1X2 Home, 1X2 1UP Home, Asian Handicap +0.5 Home) as if they were independent when distinct well-supported alternatives exist.
+- Do not rank markets solely because odds are high. Do not rank multiple highly correlated markets (e.g. 1X2 Home, 1X2 1UP Home, Double Chance 1X) as if they were independent when distinct well-supported alternatives exist.
 `;
 
 const SPORT_GUIDES = {

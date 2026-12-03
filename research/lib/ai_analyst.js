@@ -42,16 +42,21 @@ function summarizeAvailableMarkets(ev) {
       if (seen.has(key)) continue;
       seen.add(key);
       out.push({
+        candidateId: `cand_${out.length + 1}`,
         liveMarketIndex: idx,
         approvedMarketId: ap.approvedMarketId,
         marketName: ap.marketName || titleStr,
+        resolvedMarketLabel: ap.resolvedMarketLabel || ap.marketName || titleStr,
         title: titleStr,
         outcome: labelStr,
         canonicalOutcome: ap.canonicalOutcome || '',
-        line: ap.line != null ? ap.line : (m.line != null ? m.line : null),
+        line: ap.line != null ? ap.line : null,
         side: ap.side || '',
         teamSide: ap.teamSide || '',
+        selectedTeam: ap.selectedTeam || '',
         dir: ap.dir || '',
+        yesNo: ap.yesNo || '',
+        earlyWinRule: ap.earlyWinRule || '',
         period: ap.period || 'ft',
         marketId: m.marketId != null ? String(m.marketId) : '',
         outcomeId: m.outcomeId != null ? String(m.outcomeId) : '',
@@ -60,8 +65,8 @@ function summarizeAvailableMarkets(ev) {
         aiDiscovered: false,
       });
     } else {
-      // Non-football: NEVER reject live bookmaker markets for not being in a hard-coded allowlist.
-      // Optionally enrich with sportMarkets metadata if recognized, otherwise expose directly as AI-discoverable.
+      // Non-football: NEVER apply the 30 football markets or football fallbacks.
+      if (sportMarkets.isFootballOnlyMarketText(titleStr, labelStr)) continue;
       const ap = sportMarkets.matchSportMarket(sp, titleStr, labelStr, ev);
       const marketIdKey = (ap && ap.approved)
         ? ap.approvedMarketId
@@ -72,10 +77,14 @@ function summarizeAvailableMarkets(ev) {
       const lineVal = (ap && ap.approved && ap.line != null)
         ? ap.line
         : (m.line != null && Number.isFinite(Number(m.line)) ? Number(m.line) : sportMarkets.extractNumericLine(titleStr, labelStr));
+      const resolvedTeam = (ap && ap.approved && ap.teamSide === 'H')
+        ? String((ev && ev.home) || '')
+        : ((ap && ap.approved && ap.teamSide === 'A') ? String((ev && ev.away) || '') : '');
       const key = `${norm(titleStr)}::${norm(labelStr)}::${Number(m.odds).toFixed(2)}`;
       if (seen.has(key)) continue;
       seen.add(key);
       out.push({
+        candidateId: `cand_${out.length + 1}`,
         liveMarketIndex: idx,
         approvedMarketId: marketIdKey,
         marketName: (ap && ap.approved && ap.marketName) ? ap.marketName : titleStr,
@@ -85,6 +94,7 @@ function summarizeAvailableMarkets(ev) {
         line: lineVal,
         side: (ap && ap.approved && ap.side) ? ap.side : '',
         teamSide: (ap && ap.approved && ap.teamSide) ? ap.teamSide : '',
+        selectedTeam: resolvedTeam,
         dir: (ap && ap.approved && ap.dir) ? ap.dir : '',
         period: (ap && ap.approved && ap.period) ? ap.period : 'ft',
         marketId: m.marketId != null ? String(m.marketId) : '',
@@ -236,11 +246,14 @@ function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45, isFootba
       if (round < arr.length && picked.length < cap) {
         const m = arr[round];
         const entry = {
+          candidateId: m.candidateId,
           id: m.approvedMarketId,
-          ...(!isFootball ? { market: m.title } : {}),
+          market: m.title,
           outcome: m.outcome,
+          period: m.period || 'ft',
           odds: m.odds,
         };
+        if (m.selectedTeam) entry.selectedTeam = m.selectedTeam;
         if (m.line != null) entry.line = m.line;
         picked.push(entry);
         added = true;
@@ -297,8 +310,8 @@ function buildAnalystPrompt(ev, statsPacket, availableMarkets, opts = {}) {
 
   const user = [
     'Analyze this fixture and return strictly valid JSON with exact keys:',
-    '{"matchId":number|string|null,"homeTeam":string,"awayTeam":string,"competition":string,"kickoff":string|null,"statisticalEvidenceSummary":string,"supportingStatistics":string[],"contradictoryStatistics":string[],"missingInformation":string[],"dataCompletenessAssessment":"complete"|"partial"|"insufficient","noSelection":boolean,"noSelectionReason":string,"recommendations":[{"rank":1|2|3,"approvedMarketId":string,"marketName":string,"outcome":string,"canonicalOutcome":string,"line":number|null,"odds":number,"explanation":string,"confidenceAssessment":"high"|"medium"|"low","evidenceStrength":number}],"rejectedAlternatives":[{"market":string,"reason":string}],"requestedMissingFields":string[]}',
-    'RULES: Up to 3 non-correlated ranked recommendations matching entries in `markets` (exact id, outcome, line, odds). If evidence is insufficient/contradictory, set "noSelection":true and "recommendations":[].',
+    '{"matchId":number|string|null,"homeTeam":string,"awayTeam":string,"competition":string,"kickoff":string|null,"statisticalEvidenceSummary":string,"supportingStatistics":string[],"contradictoryStatistics":string[],"missingInformation":string[],"dataCompletenessAssessment":"complete"|"partial"|"insufficient","noSelection":boolean,"noSelectionReason":string,"recommendations":[{"rank":1|2|3,"candidateId":string,"approvedMarketId":string,"marketName":string,"outcome":string,"canonicalOutcome":string,"period":string,"line":number|null,"selectedTeam":string|null,"odds":number,"explanation":string,"confidenceAssessment":"high"|"medium"|"low","evidenceStrength":number}],"rejectedAlternatives":[{"market":string,"reason":string}],"requestedMissingFields":string[]}',
+    'RULES: Up to 3 non-correlated ranked recommendations referencing exact supplied entries in `markets` (exact candidateId, approvedMarketId/id, outcome, period, line, selectedTeam, odds). NEVER invent or rename markets, NEVER output handicaps on football, NEVER omit team identity on team markets. If evidence is insufficient/contradictory, set "noSelection":true and "recommendations":[].',
     'DATA:',
     JSON.stringify(payload),
   ].join('\n');
@@ -332,58 +345,89 @@ function matchRecommendationToLiveMarket(rec, availableMarkets, ev) {
   if (!rec || typeof rec !== 'object' || !Array.isArray(availableMarkets)) return null;
   const sp = String((ev && ev.sport) || 'football').toLowerCase();
   const isFootball = sp === 'football';
+  const targetCandId = String(rec.candidateId || '').trim();
   const targetId = String(rec.approvedMarketId || '').trim();
   const targetMarketName = norm(rec.marketName || rec.market || '');
   const targetCanon = norm(rec.canonicalOutcome || '');
   const targetOutcome = norm(rec.outcome || '');
+  const targetPeriod = String(rec.period || '').trim().toLowerCase();
+  const targetSelectedTeam = String(rec.selectedTeam || '').trim();
   const targetLine = rec.line != null && rec.line !== '' && Number.isFinite(Number(rec.line)) ? Number(rec.line) : null;
 
-  // 1) Exact approvedMarketId + canonicalOutcome (+ line if present)
+  const extraIdentityOk = (m) => {
+    if (targetPeriod && m.period && targetPeriod !== String(m.period).toLowerCase()) return false;
+    if (targetLine != null && m.line != null && Math.abs(Number(m.line) - targetLine) >= 0.01) return false;
+    if (targetLine != null && m.line == null) return false;
+    if (m.line != null && rec.line !== undefined && rec.line === null) return false;
+    if (targetSelectedTeam && m.selectedTeam && norm(targetSelectedTeam) !== norm(m.selectedTeam)) {
+      const { sameTeam } = require('./util');
+      if (!sameTeam(targetSelectedTeam, m.selectedTeam)) return false;
+    }
+    return true;
+  };
+
+  // 0) Exact candidateId reference from structured pre-validated prompt options
+  //    (only accept if market identity still matches; otherwise fall through to exact ID/outcome matching
+  //     because live fallback lists may have shifted positional opt_N indices)
+  if (targetCandId) {
+    const byCand = availableMarkets.find((m) => m.candidateId === targetCandId);
+    if (
+      byCand &&
+      (!targetId || byCand.approvedMarketId === targetId) &&
+      (!targetOutcome || norm(byCand.outcome) === targetOutcome || (targetCanon && norm(byCand.canonicalOutcome) === targetCanon)) &&
+      extraIdentityOk(byCand)
+    ) {
+      return byCand;
+    }
+  }
+
+  // 1) Exact approvedMarketId + canonicalOutcome (+ line/period/team if present)
   if (targetId && targetCanon) {
     const hit = availableMarkets.find((m) =>
       m.approvedMarketId === targetId &&
       norm(m.canonicalOutcome) === targetCanon &&
-      (targetLine == null || m.line == null || Math.abs(Number(m.line) - targetLine) < 0.01)
+      extraIdentityOk(m)
     );
     if (hit) return hit;
   }
 
-  // 2) Exact approvedMarketId + outcome text (+ line if present)
+  // 2) Exact approvedMarketId + outcome text (+ line/period/team if present)
   if (targetId && targetOutcome) {
     const hit = availableMarkets.find((m) =>
       m.approvedMarketId === targetId &&
       norm(m.outcome) === targetOutcome &&
-      (targetLine == null || m.line == null || Math.abs(Number(m.line) - targetLine) < 0.01)
+      extraIdentityOk(m)
     );
     if (hit) return hit;
   }
 
-  // 3) Re-parse rec.marketName + rec.outcome through sport-specific parser
+  // 3) Re-parse rec.marketName + rec.outcome through sport-specific deterministic parser
   if (isFootball && targetId) {
-    const parsed = approvedMarkets.matchApprovedMarket(rec.marketName || targetId, rec.outcome || '', ev || {});
+    const parsed = approvedMarkets.matchApprovedMarket(rec.marketName || rec.market || targetId, rec.outcome || '', ev || {});
     if (parsed && parsed.approved && parsed.approvedMarketId === targetId) {
       const hit = availableMarkets.find((m) =>
         m.approvedMarketId === targetId &&
-        norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome)
+        norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome) &&
+        extraIdentityOk(m)
       );
       if (hit) return hit;
     }
   } else if (!isFootball) {
-    // Non-football: allow matching by exact normalized live market title + outcome (+ line)
     if (targetMarketName && targetOutcome) {
       const hit = availableMarkets.find((m) =>
         (norm(m.title) === targetMarketName || norm(m.marketName) === targetMarketName) &&
         (norm(m.outcome) === targetOutcome || (targetCanon && norm(m.canonicalOutcome) === targetCanon)) &&
-        (targetLine == null || m.line == null || Math.abs(Number(m.line) - targetLine) < 0.01)
+        extraIdentityOk(m)
       );
       if (hit) return hit;
     }
     if (targetId) {
-      const parsed = sportMarkets.matchSportMarket(sp, rec.marketName || targetId, rec.outcome || '', ev || {});
+      const parsed = sportMarkets.matchSportMarket(sp, rec.marketName || rec.market || targetId, rec.outcome || '', ev || {});
       if (parsed && parsed.approved && parsed.approvedMarketId === targetId) {
         const hit = availableMarkets.find((m) =>
           m.approvedMarketId === targetId &&
-          norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome)
+          norm(m.canonicalOutcome) === norm(parsed.canonicalOutcome) &&
+          extraIdentityOk(m)
         );
         if (hit) return hit;
       }
@@ -393,7 +437,7 @@ function matchRecommendationToLiveMarket(rec, availableMarkets, ev) {
   return null;
 }
 
-// Strict schema & catalogue validation of an AI analyst JSON response.
+// Strict schema & catalogue validation of an AI analyst JSON response (Part 8).
 function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
   const errors = [];
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -421,22 +465,44 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
   for (const r of rawRecs.slice(0, 3)) {
     if (!r || typeof r !== 'object') continue;
     const mid = String(r.approvedMarketId || '').trim();
+    const rawMktText = String(r.marketName || r.market || '').trim();
+    const rawOutText = String(r.outcome || '').trim();
+
     if (isFootball) {
-      if (!approvedMarkets.isApprovedMarketId(mid)) {
-        rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: `unapproved_or_fabricated_football_market_id (${mid})` });
+      // Deterministically block any handicap or generic/wrong-team free text from AI
+      if (approvedMarkets.isProhibitedHandicapText(rawMktText, rawOutText) || r.hcp != null || r.handicap != null) {
+        rejectedFabricated.push({ market: `${rawMktText || mid}: ${rawOutText}`, reason: 'prohibited_handicap_market' });
         continue;
       }
+      if (!approvedMarkets.isApprovedMarketId(mid)) {
+        rejectedFabricated.push({ market: `${rawMktText || mid}: ${rawOutText}`, reason: `unapproved_or_fabricated_football_market_id (${mid || 'missing'})` });
+        continue;
+      }
+      if (rawMktText && rawOutText) {
+        const textCheck = approvedMarkets.matchApprovedMarket(rawMktText, rawOutText, ev || {});
+        if (!textCheck.approved) {
+          rejectedFabricated.push({ market: `${rawMktText}: ${rawOutText}`, reason: `invalid_ai_market_text (${textCheck.reason})` });
+          continue;
+        }
+        if (textCheck.approvedMarketId !== mid) {
+          rejectedFabricated.push({ market: `${rawMktText}: ${rawOutText}`, reason: `ai_market_text_conflicts_with_id (${textCheck.approvedMarketId} !== ${mid})` });
+          continue;
+        }
+      }
     } else {
-      // Non-football: football-only market IDs must NEVER contaminate non-football sports.
-      // Any genuine live bookmaker market offered in `availableMarkets` is allowed.
+      // Non-football: football-only market IDs and football fallback names must NEVER contaminate non-football sports.
       if (mid && approvedMarkets.isApprovedMarketId(mid)) {
-        rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: `football_market_id_rejected_for_${sp} (${mid})` });
+        rejectedFabricated.push({ market: `${rawMktText || mid}: ${rawOutText}`, reason: `football_market_id_rejected_for_${sp} (${mid})` });
+        continue;
+      }
+      if (sportMarkets.isFootballOnlyMarketText(rawMktText, rawOutText)) {
+        rejectedFabricated.push({ market: `${rawMktText || mid}: ${rawOutText}`, reason: `football_fallback_rejected_for_${sp} (${rawMktText})` });
         continue;
       }
     }
     const liveMatch = matchRecommendationToLiveMarket(r, availableMarkets, ev);
     if (!liveMatch) {
-      rejectedFabricated.push({ market: `${r.marketName || mid}: ${r.outcome || ''}`, reason: 'not_available_in_live_bookmaker_catalogue' });
+      rejectedFabricated.push({ market: `${rawMktText || mid}: ${rawOutText}`, reason: 'not_available_in_live_bookmaker_catalogue' });
       continue;
     }
     const dedupeKey = `${liveMatch.approvedMarketId}::${norm(liveMatch.canonicalOutcome || liveMatch.outcome)}`;
@@ -446,17 +512,22 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
     const strength = Number(r.evidenceStrength);
     const boundedStrength = Number.isFinite(strength) ? Math.max(0, Math.min(1, strength > 1 ? strength / 100 : strength)) : 0.6;
 
-    validatedRecs.push({
+    const recEntry = {
       rank: validatedRecs.length + 1,
+      candidateId: liveMatch.candidateId || '',
       approvedMarketId: liveMatch.approvedMarketId,
       marketName: liveMatch.marketName,
+      ...(liveMatch.resolvedMarketLabel ? { resolvedMarketLabel: liveMatch.resolvedMarketLabel } : {}),
+      ...(liveMatch.earlyWinRule ? { earlyWinRule: liveMatch.earlyWinRule } : {}),
       market: liveMatch.title,
       outcome: liveMatch.outcome,
       canonicalOutcome: liveMatch.canonicalOutcome,
-      line: liveMatch.line,
-      side: liveMatch.side,
-      teamSide: liveMatch.teamSide,
-      dir: liveMatch.dir,
+      ...(liveMatch.line != null ? { line: liveMatch.line } : {}),
+      ...(liveMatch.side ? { side: liveMatch.side } : {}),
+      ...(liveMatch.teamSide ? { teamSide: liveMatch.teamSide } : {}),
+      ...(liveMatch.selectedTeam ? { selectedTeam: liveMatch.selectedTeam } : {}),
+      ...(liveMatch.dir ? { dir: liveMatch.dir } : {}),
+      ...(liveMatch.yesNo ? { yesNo: liveMatch.yesNo } : {}),
       period: liveMatch.period || 'ft',
       marketId: liveMatch.marketId || '',
       outcomeId: liveMatch.outcomeId || '',
@@ -467,7 +538,8 @@ function validateAiAnalysisResponse(parsed, ev, availableMarkets) {
       explanation: String(r.explanation || '').trim() || 'Supported by collected fixture statistics.',
       confidenceAssessment: ['high', 'medium', 'low'].includes(r.confidenceAssessment) ? r.confidenceAssessment : 'medium',
       evidenceStrength: Math.round(boundedStrength * 1000) / 1000,
-    });
+    };
+    validatedRecs.push(recEntry);
   }
 
   const noSelection = parsed.noSelection === true || validatedRecs.length === 0;
@@ -585,11 +657,13 @@ function analyzeFixtureOfflineFallback(ev, deterministicCandidates = [], statsPa
   const recs = [];
   const usedGroups = new Set();
   const groupOf = (id) => {
-    if (['match_result_1x2', 'double_chance', 'match_result_1x2_1up', 'match_result_1x2_2up', 'draw_no_bet', 'any_team_to_win', 'asian_handicap_plus_0_5', 'asian_handicap_plus_1'].includes(id)) return 'result_ft';
-    if (['total_goals', 'total_over_0_5', 'total_over_1_5'].includes(id)) return 'total_ft';
-    if (['team_total', 'team_total_over_0_5'].includes(id)) return 'team_total';
-    if (['first_half_total_over_0_5', 'first_half_double_chance'].includes(id)) return 'first_half';
-    if (['second_half_total_over_0_5', 'highest_scoring_half_second'].includes(id)) return 'second_half';
+    if (['match_result_1x2', 'double_chance', 'match_result_1x2_1up', 'draw_no_bet', 'home_win_to_nil', 'away_win_to_nil'].includes(id)) return 'result_ft';
+    if (id === 'total_goals') return 'total_ft';
+    if (['home_team_total', 'away_team_total', 'home_clean_sheet', 'away_clean_sheet', 'btts'].includes(id)) return 'goals_team_ft';
+    if (['first_half_1x2', 'first_half_double_chance', 'first_half_total', 'first_half_btts', 'first_half_home_team_total', 'first_half_away_team_total'].includes(id)) return 'first_half';
+    if (['second_half_1x2', 'second_half_double_chance', 'second_half_total', 'second_half_btts', 'second_half_home_team_total', 'second_half_away_team_total'].includes(id)) return 'second_half';
+    if (['total_corners', 'corner_1x2', 'home_team_total_corners', 'away_team_total_corners'].includes(id)) return 'corners';
+    if (['home_score_both_halves', 'away_score_both_halves'].includes(id)) return 'both_halves';
     return id;
   };
 

@@ -185,18 +185,60 @@ function buildEvidenceProfile(ev) {
   const h2n = st.h2h ? st.h2h.n : 0;
 
   const g = st.goals;
-  const rawLamH = g && Number.isFinite(g.hFor) && Number.isFinite(g.aAg) ? Math.max(0.05, (g.hFor + g.aAg) / 2) : null;
-  const rawLamA = g && Number.isFinite(g.aFor) && Number.isFinite(g.hAg) ? Math.max(0.05, (g.aFor + g.hAg) / 2) : null;
+  let derivedGoals = g;
+  if (!derivedGoals) {
+    // Derive empirical scoring/conceding rates strictly from verified season standings or >=3 recent matches when present
+    const lpH = st.leaguePosition && st.leaguePosition.home;
+    const lpA = st.leaguePosition && st.leaguePosition.away;
+    const l5H = st.lastFiveMatches && st.lastFiveMatches.home && Array.isArray(st.lastFiveMatches.home.matches) ? st.lastFiveMatches.home.matches : [];
+    const l5A = st.lastFiveMatches && st.lastFiveMatches.away && Array.isArray(st.lastFiveMatches.away.matches) ? st.lastFiveMatches.away.matches : [];
+    const calcTeamRates = (lp, matches) => {
+      if (lp && lp.played >= 3 && Number.isFinite(lp.goalsFor) && Number.isFinite(lp.goalsAgainst)) {
+        return { gf: lp.goalsFor / lp.played, ga: lp.goalsAgainst / lp.played };
+      }
+      if (matches.length >= 3) {
+        let gf = 0, ga = 0;
+        for (const m of matches) {
+          const isH = m.venue === 'H';
+          gf += isH ? Number(m.homeScore) : Number(m.awayScore);
+          ga += isH ? Number(m.awayScore) : Number(m.homeScore);
+        }
+        return { gf: gf / matches.length, ga: ga / matches.length };
+      }
+      return null;
+    };
+    const rH = calcTeamRates(lpH, l5H);
+    const rA = calcTeamRates(lpA, l5A);
+    if (rH && rA) {
+      derivedGoals = { hFor: rH.gf, hAg: rH.ga, aFor: rA.gf, aAg: rA.ga };
+    }
+  }
+  const rawLamH = derivedGoals && Number.isFinite(derivedGoals.hFor) && Number.isFinite(derivedGoals.aAg)
+    ? Math.max(0.05, (derivedGoals.hFor + derivedGoals.aAg) / 2)
+    : null;
+  const rawLamA = derivedGoals && Number.isFinite(derivedGoals.aFor) && Number.isFinite(derivedGoals.hAg)
+    ? Math.max(0.05, (derivedGoals.aFor + derivedGoals.hAg) / 2)
+    : null;
   const cal = calibrateLambdasWithProbs(rawLamH, rawLamA, st.probs);
   const lamH = cal.lamH;
   const lamA = cal.lamA;
   const scoreGrid = lamH != null && lamA != null ? buildScoreMatrix(lamH, lamA, 10) : null;
 
   // Period-specific scoring rates ONLY when explicitly present in collected stats (never fabricated)
-  const p1LamH = g && Number.isFinite(g.p1HFor) && Number.isFinite(g.p1AAg) ? Math.max(0.02, (g.p1HFor + g.p1AAg) / 2) : null;
-  const p1LamA = g && Number.isFinite(g.p1AFor) && Number.isFinite(g.p1HAg) ? Math.max(0.02, (g.p1AFor + g.p1HAg) / 2) : null;
-  const p2LamH = g && Number.isFinite(g.p2HFor) && Number.isFinite(g.p2AAg) ? Math.max(0.02, (g.p2HFor + g.p2AAg) / 2) : null;
-  const p2LamA = g && Number.isFinite(g.p2AFor) && Number.isFinite(g.p2HAg) ? Math.max(0.02, (g.p2AFor + g.p2HAg) / 2) : null;
+  const hs = st.halfSplits || {};
+  const p1HFor = g && Number.isFinite(g.p1HFor) ? g.p1HFor : (Number.isFinite(hs.p1HFor) ? hs.p1HFor : null);
+  const p1HAg = g && Number.isFinite(g.p1HAg) ? g.p1HAg : (Number.isFinite(hs.p1HAg) ? hs.p1HAg : null);
+  const p1AFor = g && Number.isFinite(g.p1AFor) ? g.p1AFor : (Number.isFinite(hs.p1AFor) ? hs.p1AFor : null);
+  const p1AAg = g && Number.isFinite(g.p1AAg) ? g.p1AAg : (Number.isFinite(hs.p1AAg) ? hs.p1AAg : null);
+  const p2HFor = g && Number.isFinite(g.p2HFor) ? g.p2HFor : (Number.isFinite(hs.p2HFor) ? hs.p2HFor : null);
+  const p2HAg = g && Number.isFinite(g.p2HAg) ? g.p2HAg : (Number.isFinite(hs.p2HAg) ? hs.p2HAg : null);
+  const p2AFor = g && Number.isFinite(g.p2AFor) ? g.p2AFor : (Number.isFinite(hs.p2AFor) ? hs.p2AFor : null);
+  const p2AAg = g && Number.isFinite(g.p2AAg) ? g.p2AAg : (Number.isFinite(hs.p2AAg) ? hs.p2AAg : null);
+
+  const p1LamH = p1HFor != null && p1AAg != null ? Math.max(0.02, (p1HFor + p1AAg) / 2) : null;
+  const p1LamA = p1AFor != null && p1HAg != null ? Math.max(0.02, (p1AFor + p1HAg) / 2) : null;
+  const p2LamH = p2HFor != null && p2AAg != null ? Math.max(0.02, (p2HFor + p2AAg) / 2) : null;
+  const p2LamA = p2AFor != null && p2HAg != null ? Math.max(0.02, (p2AFor + p2HAg) / 2) : null;
 
   // Build statistical 1X2 baseline independently of whether BangBet even offers a 1X2 market
   let stat1x2 = null;
@@ -223,18 +265,23 @@ function buildEvidenceProfile(ev) {
 
   // Dynamic metric rates map: populated ONLY from real collected statistics (missing = absent)
   const metrics = {};
-  if (lamH != null && lamA != null) {
+  if ((lamH != null && lamA != null) || (p1LamH != null && p1LamA != null) || (p2LamH != null && p2LamA != null)) {
     metrics.goal = {
-      totalLambda: lamH + lamA,
+      totalLambda: lamH != null && lamA != null ? lamH + lamA : null,
       homeLambda: lamH,
       awayLambda: lamA,
       p1Lambda: p1LamH != null && p1LamA != null ? p1LamH + p1LamA : null,
+      p1HomeLambda: p1LamH,
+      p1AwayLambda: p1LamA,
       p2Lambda: p2LamH != null && p2LamA != null ? p2LamH + p2LamA : null,
+      p2HomeLambda: p2LamH,
+      p2AwayLambda: p2LamA,
       source: (st.provenance && st.provenance.teamSeasonScoring) || 'collected_goal_averages',
     };
   }
 
   const adv = st.advancedStats;
+  const ts = st.teamStats;
   const avg = st.avg || {};
   const addPairMetric = (key, hVal, aVal, fallbackTotal, sampleSize, source) => {
     const hasPair = typeof hVal === 'number' && Number.isFinite(hVal) && typeof aVal === 'number' && Number.isFinite(aVal);
@@ -259,7 +306,10 @@ function buildEvidenceProfile(ev) {
   };
 
   const advN = adv && adv.home && adv.away ? Math.min(adv.home.matches || 0, adv.away.matches || 0) : 0;
-  addPairMetric('corner', adv && adv.home && adv.home.cornersAvg, adv && adv.away && adv.away.cornersAvg, avg.corners, advN, 'season_uniqueteamstats');
+  const tsN = ts && ts.home && ts.away ? Math.min(ts.home.matchesPlayed || 0, ts.away.matchesPlayed || 0) : 0;
+  const cornerH = (adv && adv.home && adv.home.cornersAvg != null) ? adv.home.cornersAvg : (ts && ts.home && ts.home.corners != null ? ts.home.corners : null);
+  const cornerA = (adv && adv.away && adv.away.cornersAvg != null) ? adv.away.cornersAvg : (ts && ts.away && ts.away.corners != null ? ts.away.corners : null);
+  addPairMetric('corner', cornerH, cornerA, avg.corners, advN || tsN, 'season_uniqueteamstats');
   const disc = st.disciplinary;
   const discH = (adv && adv.home && adv.home.cardsAvg != null) ? adv.home.cardsAvg : (disc && disc.home ? disc.home.yellowAvg : null);
   const discA = (adv && adv.away && adv.away.cardsAvg != null) ? adv.away.cardsAvg : (disc && disc.away ? disc.away.yellowAvg : null);
@@ -375,8 +425,8 @@ function detectTeamSide(rawText, ev) {
 }
 
 // Step 3: Dynamically interpret a displayed market's meaning.
-// Authoritatively checks the 9-market Approved Market Dictionary FIRST so research,
-// evaluation, and booking share one identical canonical definition with zero drift.
+// Authoritatively checks the 30-market Approved Football Market Catalogue FIRST so research,
+// evaluation, AI validation, and booking share one identical canonical definition with zero drift.
 function semanticFromApprovedMatch(apMatch) {
   if (!apMatch || !apMatch.approved) return null;
   switch (apMatch.approvedMarketId) {
@@ -389,29 +439,13 @@ function semanticFromApprovedMatch(apMatch) {
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'team_total':
-    case 'team_total_over_0_5':
+    case 'double_chance':
       return {
-        kind: 'threshold',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        domain: 'goal',
+        kind: 'dc',
+        family: 'double_chance',
+        approvedMarketId: 'double_chance',
         period: 'ft',
-        teamScope: apMatch.teamSide,
-        teamSide: apMatch.teamSide,
-        dir: apMatch.dir,
-        line: apMatch.line,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'to_win_either_half':
-      return {
-        kind: 'win_either_half',
-        family: 'to_win_either_half',
-        approvedMarketId: 'to_win_either_half',
-        period: 'halves',
-        teamSide: apMatch.teamSide,
-        side: apMatch.teamSide,
-        yesNo: apMatch.yesNo || 'Y',
+        side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'draw_no_bet':
@@ -423,122 +457,132 @@ function semanticFromApprovedMatch(apMatch) {
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'any_team_to_win':
-      return {
-        kind: 'any_team_to_win',
-        family: 'any_team_to_win',
-        approvedMarketId: 'any_team_to_win',
-        period: 'ft',
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
     case 'match_result_1x2_1up':
-    case 'match_result_1x2_2up':
       return {
         kind: 'win_early_payout',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: apMatch.period,
-        leadThreshold: apMatch.leadThreshold,
+        family: 'match_result_1x2_1up',
+        approvedMarketId: 'match_result_1x2_1up',
+        period: 'ft',
+        earlyWinRule: apMatch.earlyWinRule || '1UP',
+        leadThreshold: apMatch.leadThreshold || 1,
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'total_goals':
-    case 'total_over_0_5':
-    case 'total_over_1_5':
+    case 'first_half_total':
+    case 'second_half_total':
       return {
         kind: 'threshold',
         family: apMatch.approvedMarketId,
         approvedMarketId: apMatch.approvedMarketId,
         domain: 'goal',
-        period: 'ft',
+        period: apMatch.period,
         teamScope: 'match',
         dir: apMatch.dir,
         line: apMatch.line,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'first_half_total_over_0_5':
-      return {
-        kind: 'threshold',
-        family: 'first_half_total_over_0_5',
-        approvedMarketId: 'first_half_total_over_0_5',
-        domain: 'goal',
-        period: '1h',
-        teamScope: 'match',
-        dir: 'O',
-        line: 0.5,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'second_half_total_over_0_5':
-      return {
-        kind: 'threshold',
-        family: 'second_half_total_over_0_5',
-        approvedMarketId: 'second_half_total_over_0_5',
-        domain: 'goal',
-        period: '2h',
-        teamScope: 'match',
-        dir: 'O',
-        line: 0.5,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'btts_no':
+    case 'btts':
+    case 'first_half_btts':
+    case 'second_half_btts':
       return {
         kind: 'btts',
-        family: 'btts_no',
-        approvedMarketId: 'btts_no',
-        period: 'ft',
-        side: 'N',
-        canonicalOutcome: 'N',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        period: apMatch.period,
+        side: apMatch.yesNo || apMatch.side,
+        yesNo: apMatch.yesNo || apMatch.side,
+        canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'double_chance':
+    case 'home_team_total':
+    case 'away_team_total':
+    case 'first_half_home_team_total':
+    case 'first_half_away_team_total':
+    case 'second_half_home_team_total':
+    case 'second_half_away_team_total':
       return {
-        kind: 'dc',
-        family: 'double_chance',
-        approvedMarketId: 'double_chance',
+        kind: 'threshold',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        domain: 'goal',
+        period: apMatch.period,
+        teamScope: apMatch.teamSide,
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        dir: apMatch.dir,
+        line: apMatch.line,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
+    case 'home_clean_sheet':
+    case 'away_clean_sheet':
+      return {
+        kind: 'clean_sheet',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
         period: 'ft',
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        side: apMatch.yesNo || apMatch.side,
+        yesNo: apMatch.yesNo || apMatch.side,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
+    case 'home_score_both_halves':
+    case 'away_score_both_halves':
+      return {
+        kind: 'score_both_halves',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        period: 'ft',
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        side: apMatch.yesNo || apMatch.side,
+        yesNo: apMatch.yesNo || apMatch.side,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
+    case 'home_win_to_nil':
+    case 'away_win_to_nil':
+      return {
+        kind: 'win_to_nil',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        period: 'ft',
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        side: apMatch.yesNo || apMatch.side,
+        yesNo: apMatch.yesNo || apMatch.side,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
+    case 'first_half_1x2':
+    case 'second_half_1x2':
+      return {
+        kind: 'win_half',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        period: apMatch.period,
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'first_half_double_chance':
+    case 'second_half_double_chance':
       return {
-        kind: 'dc_1h',
-        family: 'first_half_double_chance',
-        approvedMarketId: 'first_half_double_chance',
-        period: '1h',
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'asian_handicap_plus_0_5':
-    case 'asian_handicap_plus_1':
-      return {
-        kind: 'asian_handicap',
+        kind: 'dc_half',
         family: apMatch.approvedMarketId,
         approvedMarketId: apMatch.approvedMarketId,
-        period: 'ft',
+        period: apMatch.period,
         side: apMatch.side,
-        hcp: apMatch.hcp != null ? apMatch.hcp : apMatch.line,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
+    case 'total_corners':
+      return {
+        kind: 'threshold',
+        family: 'total_corners',
+        approvedMarketId: 'total_corners',
+        domain: 'corner',
+        period: 'ft',
+        teamScope: 'match',
+        dir: apMatch.dir,
         line: apMatch.line,
         canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'to_score_in_both_halves_no':
-      return {
-        kind: 'score_both_halves_no',
-        family: 'to_score_in_both_halves_no',
-        approvedMarketId: 'to_score_in_both_halves_no',
-        period: 'halves',
-        teamSide: apMatch.teamSide,
-        side: apMatch.teamSide,
-        yesNo: 'N',
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'highest_scoring_half_second':
-      return {
-        kind: 'highest_scoring_half_second',
-        family: 'highest_scoring_half_second',
-        approvedMarketId: 'highest_scoring_half_second',
-        period: 'halves',
-        side: '2H',
-        canonicalOutcome: '2H',
       };
     case 'corner_1x2':
       return {
@@ -550,6 +594,21 @@ function semanticFromApprovedMatch(apMatch) {
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
+    case 'home_team_total_corners':
+    case 'away_team_total_corners':
+      return {
+        kind: 'threshold',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
+        domain: 'corner',
+        period: 'ft',
+        teamScope: apMatch.teamSide,
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        dir: apMatch.dir,
+        line: apMatch.line,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
     default:
       return null;
   }
@@ -558,11 +617,19 @@ function semanticFromApprovedMatch(apMatch) {
 function interpretMarketSemantics(m, ev, profile, preMatchedApproved = null) {
   const rawTitle = String(m.title || '');
   const rawLabel = String(m.label || '');
+  const isFootball = !profile || !profile.sport || profile.sport === 'football';
 
-  // Authoritative 9-approved-market resolution FIRST (single source of truth shared with extract.js & book.js)
+  // Authoritative 30-approved-market resolution for football (strictly no fallback to unapproved markets)
   const apMatch = preMatchedApproved || approvedMarkets.matchApprovedMarket(rawTitle, rawLabel, ev);
   const apSem = semanticFromApprovedMatch(apMatch);
   if (apSem) return apSem;
+  if (isFootball) {
+    return {
+      kind: 'unsupported',
+      reason: (apMatch && apMatch.reason) || 'unapproved_football_market',
+      family: 'unapproved_football',
+    };
+  }
 
   const titleL = rawTitle.toLowerCase();
   const labelL = rawLabel.toLowerCase();
@@ -799,12 +866,16 @@ function lambdaFor(profile, domain, period, teamScope) {
   const met = profile.metrics[domain];
   if (!met) return null;
   if (period === '1h') {
-    if (domain === 'goal' && met.p1Lambda != null && teamScope === 'match') return met.p1Lambda;
-    return null;
+    if (domain !== 'goal') return null;
+    if (teamScope === 'H') return met.p1HomeLambda != null ? met.p1HomeLambda : null;
+    if (teamScope === 'A') return met.p1AwayLambda != null ? met.p1AwayLambda : null;
+    return met.p1Lambda != null ? met.p1Lambda : null;
   }
   if (period === '2h') {
-    if (domain === 'goal' && met.p2Lambda != null && teamScope === 'match') return met.p2Lambda;
-    return null;
+    if (domain !== 'goal') return null;
+    if (teamScope === 'H') return met.p2HomeLambda != null ? met.p2HomeLambda : null;
+    if (teamScope === 'A') return met.p2AwayLambda != null ? met.p2AwayLambda : null;
+    return met.p2Lambda != null ? met.p2Lambda : null;
   }
   if (teamScope === 'H') return met.homeLambda;
   if (teamScope === 'A') return met.awayLambda;
@@ -830,30 +901,61 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
     return { p, why, domain: 'result' };
   }
 
+  if (sem.kind === 'win_half') {
+    const hLam = sem.period === '1h' ? profile.p1LamH : profile.p2LamH;
+    const aLam = sem.period === '1h' ? profile.p1LamA : profile.p2LamA;
+    if (hLam == null || aLam == null) return null;
+    const gHalf = buildScoreMatrix(hLam, aLam, 6);
+    const rHalf = grid1x2(gHalf);
+    if (!rHalf || rHalf[sem.side] == null) return null;
+    const p = rHalf[sem.side];
+    const halfName = sem.period === '1h' ? 'First-Half' : 'Second-Half';
+    const sideLabel = sem.side === 'H' ? ev.home : (sem.side === 'A' ? ev.away : 'Draw');
+    return {
+      p,
+      why: `${halfName} 1X2 (${sideLabel}): ${Math.round(100 * p)}% from collected ${sem.period.toUpperCase()} scoring splits (${hLam.toFixed(2)} vs ${aLam.toFixed(2)}).`,
+      domain: 'goal',
+    };
+  }
+
   if (sem.kind === 'dc') {
     if (sem.period !== 'ft' || !outcome1x2) return null;
     const p = sem.side === '1X' ? outcome1x2.H + outcome1x2.X : (sem.side === 'X2' ? outcome1x2.A + outcome1x2.X : outcome1x2.H + outcome1x2.A);
     return { p, why: `Double chance ${sem.side}: ${Math.round(100 * p)}% model probability from form, H2H and goal statistics.`, domain: 'result' };
   }
 
-  if (sem.kind === 'dc_1h') {
-    // Requires genuine 1st-half scoring splits (never fabricates 1H from FT goals)
-    if (profile.p1LamH == null || profile.p1LamA == null) return null;
-    const g1 = buildScoreMatrix(profile.p1LamH, profile.p1LamA, 6);
-    const r1 = grid1x2(g1);
-    if (!r1) return null;
-    const p = sem.side === '1X' ? r1.H + r1.X : (sem.side === 'X2' ? r1.A + r1.X : r1.H + r1.A);
-    return { p, why: `First-Half Double Chance ${sem.side}: ${Math.round(100 * p)}% from collected 1H scoring rates (${profile.p1LamH.toFixed(2)} vs ${profile.p1LamA.toFixed(2)}).`, domain: 'goal' };
+  if (sem.kind === 'dc_half' || sem.kind === 'dc_1h') {
+    const is2H = sem.period === '2h';
+    const hLam = is2H ? profile.p2LamH : profile.p1LamH;
+    const aLam = is2H ? profile.p2LamA : profile.p1LamA;
+    if (hLam == null || aLam == null) return null;
+    const gHalf = buildScoreMatrix(hLam, aLam, 6);
+    const rHalf = grid1x2(gHalf);
+    if (!rHalf) return null;
+    const p = sem.side === '1X' ? rHalf.H + rHalf.X : (sem.side === 'X2' ? rHalf.A + rHalf.X : rHalf.H + rHalf.A);
+    const halfName = is2H ? 'Second-Half' : 'First-Half';
+    return {
+      p,
+      why: `${halfName} Double Chance ${sem.side}: ${Math.round(100 * p)}% from collected ${is2H ? '2H' : '1H'} scoring rates (${hLam.toFixed(2)} vs ${aLam.toFixed(2)}).`,
+      domain: 'goal',
+    };
   }
 
-  if (sem.kind === 'score_both_halves_no') {
-    if (profile.p1LamH == null || profile.p1LamA == null || profile.p2LamH == null || profile.p2LamA == null) return null;
+  if (sem.kind === 'score_both_halves' || sem.kind === 'score_both_halves_no') {
     const l1 = sem.teamSide === 'H' ? profile.p1LamH : profile.p1LamA;
     const l2 = sem.teamSide === 'H' ? profile.p2LamH : profile.p2LamA;
+    if (l1 == null || l2 == null) return null;
     const pScoreBoth = (1 - Math.exp(-l1)) * (1 - Math.exp(-l2));
-    const pNo = Math.max(0.01, Math.min(0.99, 1 - pScoreBoth));
-    const teamLabel = sem.teamSide === 'H' ? ev.home : ev.away;
-    return { p: pNo, why: `${teamLabel} to score in both halves — No: ${Math.round(100 * pNo)}% from 1H (${l1.toFixed(2)}) and 2H (${l2.toFixed(2)}) expected goals.`, domain: 'goal' };
+    const yn = sem.yesNo || (sem.kind === 'score_both_halves_no' ? 'N' : 'Y');
+    const p = yn === 'N'
+      ? Math.max(0.01, Math.min(0.99, 1 - pScoreBoth))
+      : Math.max(0.01, Math.min(0.99, pScoreBoth));
+    const teamLabel = sem.selectedTeam || (sem.teamSide === 'H' ? ev.home : ev.away);
+    return {
+      p,
+      why: `${teamLabel} to score in both halves — ${yn === 'N' ? 'No' : 'Yes'}: ${Math.round(100 * p)}% from 1H (${l1.toFixed(2)}) and 2H (${l2.toFixed(2)}) expected goals.`,
+      domain: 'goal',
+    };
   }
 
   if (sem.kind === 'highest_scoring_half_second') {
@@ -972,13 +1074,27 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
   }
 
   if (sem.kind === 'btts') {
+    const yn = sem.yesNo || sem.side;
+    if (sem.period === '1h' || sem.period === '2h') {
+      const hLam = sem.period === '1h' ? profile.p1LamH : profile.p2LamH;
+      const aLam = sem.period === '1h' ? profile.p1LamA : profile.p2LamA;
+      if (hLam == null || aLam == null) return null;
+      const base = (1 - Math.exp(-hLam)) * (1 - Math.exp(-aLam));
+      const p = yn === 'Y' ? base : 1 - base;
+      const halfName = sem.period === '1h' ? 'First-Half' : 'Second-Half';
+      return {
+        p: Math.max(0.01, Math.min(0.99, p)),
+        why: `${halfName} Both Teams To Score (${yn === 'Y' ? 'Yes' : 'No'}): ${Math.round(100 * p)}% from collected ${sem.period.toUpperCase()} scoring splits.`,
+        domain: 'goal',
+      };
+    }
     if (sem.period !== 'ft') return null;
-    const emp = pctFor(st, /(btts|both teams|gg)/);
+    const emp = pctFor(st, /^(btts|both teams to score|both teams scored|gg ng)$/);
     const poisP = lamH != null && lamA != null ? (1 - Math.exp(-lamH)) * (1 - Math.exp(-lamA)) : null;
     const base = blendEmpiricalAndPoisson(emp, poisP);
     if (base == null) return null;
-    const p = sem.side === 'Y' ? base : 1 - base;
-    return { p, why: `Both teams to score ${sem.side === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% from collected scoring statistics.`, domain: 'goal' };
+    const p = yn === 'Y' ? base : 1 - base;
+    return { p, why: `Both teams to score ${yn === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% from collected scoring statistics.`, domain: 'goal' };
   }
 
   if (sem.kind === 'team_score') {
@@ -992,9 +1108,20 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
   if (sem.kind === 'clean_sheet') {
     if (sem.period !== 'ft' || lamH == null || lamA == null) return null;
     const oppLam = sem.teamSide === 'H' ? lamA : lamH;
-    const pClean = Math.exp(-oppLam);
-    const p = sem.side === 'Y' ? pClean : 1 - pClean;
-    return { p, why: `${sem.teamSide === 'H' ? ev.home : ev.away} clean sheet ${sem.side === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% (opponent expected goals ${oppLam.toFixed(2)}).`, domain: 'goal' };
+    let pClean = Math.exp(-oppLam);
+    const fmOwn = st.formMetrics && (sem.teamSide === 'H' ? st.formMetrics.home : st.formMetrics.away);
+    const fmOpp = st.formMetrics && (sem.teamSide === 'H' ? st.formMetrics.away : st.formMetrics.home);
+    const empRates = [];
+    if (fmOwn && Number.isFinite(fmOwn.csPct)) empRates.push(fmOwn.csPct / 100);
+    if (fmOpp && Number.isFinite(fmOpp.ftsPct)) empRates.push(fmOpp.ftsPct / 100);
+    if (empRates.length) {
+      const empMean = empRates.reduce((a, b) => a + b, 0) / empRates.length;
+      pClean = 0.65 * pClean + 0.35 * empMean;
+    }
+    const yn = sem.yesNo || sem.side;
+    const p = yn === 'Y' ? pClean : 1 - pClean;
+    const teamLabel = sem.selectedTeam || (sem.teamSide === 'H' ? ev.home : ev.away);
+    return { p, why: `${teamLabel} clean sheet ${yn === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% (opponent expected goals ${oppLam.toFixed(2)}).`, domain: 'goal' };
   }
 
   if (sem.kind === 'win_to_nil') {
@@ -1006,8 +1133,10 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
         if (sem.teamSide === 'A' && j > 0 && i === 0) pYes += scoreGrid[i][j];
       }
     }
-    const p = sem.side === 'Y' ? pYes : 1 - pYes;
-    return { p, why: `${sem.teamSide === 'H' ? ev.home : ev.away} win to nil ${sem.side === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% from expected goals (${lamH.toFixed(2)} vs ${lamA.toFixed(2)}).`, domain: 'goal' };
+    const yn = sem.yesNo || sem.side;
+    const p = yn === 'Y' ? pYes : 1 - pYes;
+    const teamLabel = sem.selectedTeam || (sem.teamSide === 'H' ? ev.home : ev.away);
+    return { p, why: `${teamLabel} win to nil ${yn === 'Y' ? 'yes' : 'no'}: ${Math.round(100 * p)}% from expected goals (${lamH.toFixed(2)} vs ${lamA.toFixed(2)}).`, domain: 'goal' };
   }
 
   if (sem.kind === 'first_to_score' || sem.kind === 'last_to_score') {
@@ -1151,8 +1280,9 @@ function candidates(ev, req) {
     return out;
   }
 
-  // Accurate per-match internal discovery & evaluation accounting (never inflates markets by outcomes!)
-  const enforceApprovedOnly = !(req && req.allowUnapprovedMarkets === true);
+  // Football strictly enforces the 30-market catalogue unconditionally (never allows handicaps or unapproved football markets).
+  const isFootball = profile.sport === 'football';
+  const enforceApprovedOnly = isFootball ? true : !(req && req.allowUnapprovedMarkets === true);
   const familiesSet = new Set();
   const headingsSet = new Set();
   const linesSet = new Set();
@@ -1174,7 +1304,6 @@ function candidates(ev, req) {
   let excludedMissingStatsCount = 0;
   const rejectedAlternatives = [];
 
-  const isFootball = profile.sport === 'football';
   const expectedApprovedIds = isFootball
     ? approvedMarkets.APPROVED_MARKET_IDS
     : sportMarkets.getApprovedIdsForSport(profile.sport);
@@ -1279,6 +1408,14 @@ function candidates(ev, req) {
       }
     }
 
+    const resolvedLine = isFootball
+      ? (ap && ap.approved && ap.line != null ? ap.line : undefined)
+      : ((ap && ap.approved && ap.line != null) ? ap.line : (m.line != null ? m.line : sem.line));
+    const resolvedTeamSide = (ap && ap.approved && ap.teamSide) || m.teamSide || sem.teamSide || (sem.teamScope && sem.teamScope !== 'match' ? sem.teamScope : undefined);
+    const resolvedSelectedTeam = (ap && ap.approved && ap.selectedTeam)
+      || (resolvedTeamSide === 'H' ? ev.home : (resolvedTeamSide === 'A' ? ev.away : undefined));
+
+    const resolvedLabel = (ap && ap.approved && ap.resolvedMarketLabel) ? ap.resolvedMarketLabel : '';
     const cand = {
       evKey: ev.key,
       fixtureId: (ev.stats && ev.stats.fixtureId) || ev.matchId || 0,
@@ -1290,7 +1427,9 @@ function candidates(ev, req) {
       away: ev.away,
       ts: ev.ts,
       url: ev.url,
-      market: m.title,
+      market: resolvedLabel || m.title,
+      rawMarketName: m.title,
+      rawOutcomeLabel: m.label,
       outcome: m.label,
       odds: m.odds,
       bb: m.i,
@@ -1300,22 +1439,26 @@ function candidates(ev, req) {
       modelLimitation: MODEL_LIMITATION,
       n: profile.formN,
       approvedMarketId: ap && ap.approved ? ap.approvedMarketId : '',
-      approvedMarketName: ap && ap.approved ? ap.marketName : '',
+      approvedMarketName: resolvedLabel || (ap && ap.approved ? ap.marketName : ''),
+      ...(resolvedLabel ? { resolvedMarketLabel: resolvedLabel } : {}),
+      ...(ap && ap.approved && ap.earlyWinRule ? { earlyWinRule: ap.earlyWinRule } : {}),
       canonicalOutcome: ap && ap.approved ? ap.canonicalOutcome : '',
       period: (ap && ap.approved ? ap.period : sem.period) || 'ft',
-      dir: (ap && ap.approved && ap.dir) || sem.dir || undefined,
-      yesNo: (ap && ap.approved && ap.yesNo) || sem.yesNo || undefined,
+      ...(ap && ap.approved && ap.dir ? { dir: ap.dir } : (sem.dir ? { dir: sem.dir } : {})),
+      ...(ap && ap.approved && ap.yesNo ? { yesNo: ap.yesNo } : (sem.yesNo ? { yesNo: sem.yesNo } : {})),
       marketFamily: family,
       marketType: m.type || sem.kind.toUpperCase(),
       semanticKind: sem.kind,
       semanticDomain: res.domain,
-      stat: m.stat || (sem.domain && sem.domain !== 'goal' ? sem.domain : undefined),
+      ...(m.stat || (sem.domain && sem.domain !== 'goal' && sem.domain !== 'result') ? { stat: m.stat || sem.domain } : {}),
       side: (ap && ap.approved && ap.side) || m.side || sem.side || sem.dir,
-      teamSide: (ap && ap.approved && ap.teamSide) || m.teamSide || sem.teamSide || (sem.teamScope !== 'match' ? sem.teamScope : undefined),
-      line: (ap && ap.approved && ap.line != null) ? ap.line : (m.line != null ? m.line : sem.line),
+      ...(resolvedTeamSide ? { teamSide: resolvedTeamSide } : {}),
+      ...(resolvedSelectedTeam ? { selectedTeam: resolvedSelectedTeam } : {}),
+      ...(resolvedLine != null ? { line: resolvedLine } : {}),
       marketId: m.marketId != null ? String(m.marketId) : '',
       outcomeId: m.outcomeId != null ? String(m.outcomeId) : '',
-      specifier: m.specifier != null ? String(m.specifier) : '',
+      specifier: m.specifier != null ? String(m.specifier) : (m.specifiers != null ? String(m.specifiers) : ''),
+      ...(Array.isArray(m.marketGroups) && m.marketGroups.length ? { marketGroups: m.marketGroups } : {}),
       bookmakerVerified: true,
       catalogId: m.catalogId,
       // Evidence-first composite score: prioritizes modelProbability & confidenceScore over high odds

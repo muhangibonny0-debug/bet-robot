@@ -10,7 +10,7 @@ const { norm } = require('./lib/util');
 const dates = require('./lib/dates');
 const approvedMarkets = require('./lib/approved_markets');
 const sportMarkets = require('./lib/sport_markets');
-const { orderFixturesByLeaguePriority } = require('./lib/league_priority');
+const { orderFixturesByLeaguePriority, selectDiversifiedFixturesByCompetition } = require('./lib/league_priority');
 const { isVirtualOrNonRealFixture } = require('./lib/site');
 const cfClient = require('./lib/cloudflare_client');
 const { buildStructuredStatsPacket } = require('./lib/stats_packet');
@@ -1297,39 +1297,40 @@ async function main() {
     }
     telemetry.end('discovering_fixtures');
 
-    // Stage B — Preserve MSport's actual popularity ordering for MSport-discovered fixtures;
-    // apply league-priority ordering only to BangBet fallback fixtures.
+    // Stage B — Deterministic competition ranking & diversity (1..5 fixtures per competition,
+    // continuing down the ranked competition list to fill up to 100 qualified unique fixtures,
+    // completely independent of requested combined odds).
     await stage(`Filtering by sport & date (${allEvents.length} in range)`, 'filtering_fixtures', 11);
-    const msportEvents = allEvents.filter((e) => e.primarySource === 'msport');
-    const fallbackEvents = allEvents.filter((e) => e.primarySource !== 'msport');
-    if (fallbackEvents.length > 0) {
-      const leagueOrderRes = orderFixturesByLeaguePriority(fallbackEvents);
-      allEvents.length = 0;
-      allEvents.push(...msportEvents, ...leagueOrderRes.ordered);
-      state.counts.fixturesWithIdentifiedLeagues = msportEvents.filter((e) => e.league).length + leagueOrderRes.identifiedCount;
-      state.counts.leaguePriorityTopSample = leagueOrderRes.topCompetitionsSample;
-    } else {
-      state.counts.fixturesWithIdentifiedLeagues = msportEvents.filter((e) => e.league).length;
-      state.counts.leaguePriorityTopSample = [...new Set(msportEvents.map((e) => e.league).filter(Boolean))].slice(0, 8);
-    }
-    state.counts.fixturesLeagueOrdered = allEvents.length;
+    const maxResearchQueue = req.maxFixtures > 0
+      ? Math.max(100, Math.min(req.maxFixtures, 260))
+      : 220;
+    const divRes = selectDiversifiedFixturesByCompetition(allEvents, {
+      maxPerCompetition: 5,
+      targetPoolCapacity: poolLedger.MASTER_POOL_MAX_CAPACITY,
+      maxResearchQueue,
+    });
+    allEvents.length = 0;
+    allEvents.push(...divRes.selected);
+    state.counts.competitionsInspected = divRes.competitionsTotal;
+    state.counts.competitionsSelected = divRes.competitionsSelected;
+    state.counts.fixturesWithIdentifiedLeagues = allEvents.filter((e) => e.league).length;
+    state.counts.leaguePriorityTopSample = divRes.topCompetitionsSample;
+    state.counts.fixturesLeagueOrdered = divRes.totalDiscoveredUnique;
     state.counts.fixturesAfterLeagueFilter = allEvents.length;
-    await stage(`Ordered ${allEvents.length} eligible fixtures (MSport popularity preserved)`, 'ordering_by_league', 13);
+    state.counts.fixturesExcludedByCap = Math.max(0, divRes.totalDiscoveredUnique - allEvents.length);
+    state.counts.notCheckedLimitReached = state.counts.fixturesExcludedByCap;
+    await stage(
+      `Ranked ${divRes.competitionsTotal} competitions (${allEvents.length} diversified fixtures, max 5/competition)`,
+      'ordering_by_league',
+      13
+    );
 
-    // Stage C — Select full research scope (up to 100 for Today / single-day; up to 200 for multi-day)
-    const effectiveCap = req.maxFixtures > 0 ? Math.min(req.maxFixtures, researchPoolLimit) : researchPoolLimit;
-    if (allEvents.length > effectiveCap) {
-      state.counts.fixturesExcludedByCap = allEvents.length - effectiveCap;
-      state.counts.notCheckedLimitReached = state.counts.fixturesExcludedByCap;
-      allEvents.length = effectiveCap;
-    }
+    // Stage C — Master-pool research scope (up to 100 qualified unique fixtures, never reduced by target odds)
     state.counts.fixturesSelectedForCheck = allEvents.length;
     state.counts.inWindow = allEvents.length;
     state.counts.displayed = allEvents.length;
-    state.counts.targetUsableFixtures = allEvents.length;
-    const poolSummaryLabel = expandedResearchMode
-      ? `Selected ${allEvents.length} fixtures (multi-day scope, max ${effectiveCap}, shortlist top ${rankedCandidatePoolLimit})`
-      : `Selected ${allEvents.length} fixtures (Today scope, max ${effectiveCap}, shortlist top ${rankedCandidatePoolLimit})`;
+    state.counts.targetUsableFixtures = poolLedger.MASTER_POOL_MAX_CAPACITY;
+    const poolSummaryLabel = `Selected ${allEvents.length} diversified fixtures across ${divRes.competitionsSelected} competitions (master pool target: up to ${poolLedger.MASTER_POOL_MAX_CAPACITY} qualified)`;
     await stage(poolSummaryLabel, 'building_inventory', 15);
 
     if (!allEvents.length) {
@@ -1764,13 +1765,19 @@ async function main() {
 
     why = tallyRejections(allEvents, cands, state);
 
-    // Build and persist ranked fixture pool (50 shortlist Today / 100 shortlist multi-day + overflow)
+    // Build and persist hidden Master Research Pool (up to 100 qualified unique fixtures,
+    // strictly independent of requested combined odds, max 5 per competition).
     const qualifyingForPool = tk.selectStrongestCandidatePool(cands, 0).retained;
-    activePool = poolLedger.buildRankedFixturePool({
+    activePool = poolLedger.buildMasterResearchPool({
       poolIdentity: poolIdentityInfo,
       allEvents,
       qualifyingCandidates: qualifyingForPool,
       nowMs: Date.now(),
+      maxCapacity: poolLedger.MASTER_POOL_MAX_CAPACITY,
+      maxPerCompetition: 5,
+      enforceCompetitionCap: true,
+      source: req.isTestRun ? 'test_isolated' : 'betbrain_app',
+      isTestPool: Boolean(req.isTestRun),
     });
     state.poolId = activePool.poolId;
     state.poolVersion = activePool.poolVersion;
@@ -1778,90 +1785,101 @@ async function main() {
     state.counts.poolFixturesTotal = activePool.fixtures.length;
     state.counts.poolFixturesUsed = 0;
     state.counts.poolFixturesRemaining = activePool.fixtures.length;
-    if (localPoolStore) localPoolStore.savePool(activePool);
-    if (cfClient.getConfig().enabled) {
-      await cfClient.savePoolSnapshot(activePool).catch((e) => log('pool-sync', e.message));
+    state.counts.poolCursor = activePool.cursor || 0;
+    state.counts.masterPoolStored = activePool.fixtures.length;
+    if (!req.isTestRun) {
+      if (localPoolStore) localPoolStore.savePool(activePool);
+      if (cfClient.getConfig().enabled) {
+        await cfClient.savePoolSnapshot(activePool).catch((e) => log('pool-sync', e.message));
+      }
     }
     } // end fresh research vs reused pool branch
 
     // =========================================================================
-    // STAGE F — RANKED SHORTLIST SELECTION, SAFE OVERFLOW EXPANSION,
-    // COMBINED-ODDS SELECTION & FREEZING DISTINCT FIXTURE SET
+    // STAGE F — SEQUENTIAL TICKET GENERATION FROM ACTIVE MASTER POOL
+    // Reads pool.cursor, takes next eligible unused candidates sequentially,
+    // stops at requested combined-odds target (or 50 legs / pool exhaustion).
     // =========================================================================
     syncEditableTarget();
     state.targetLocked = true;
     await save(true);
     telemetry.start('ranking_selections');
-    await stage(`Ranking qualifying candidates (target ${req.target} locked)`, 'ranking_selections', 86);
+    await stage(`Building sequential ticket toward target ${req.target} (cursor #${(activePool && activePool.cursor) || 0})`, 'selecting_legs', 88);
 
     const poolSlice = activePool
-      ? poolLedger.getAvailablePoolSlice(activePool, Date.now(), { jobId: ID, checkKickoff: false })
+      ? poolLedger.getAvailablePoolSlice(activePool, Date.now(), { jobId: ID, checkKickoff: true })
       : null;
     if (poolSlice) {
       excludedFixtureKeys = [...new Set([...excludedFixtureKeys, ...poolSlice.usedFixtureKeys])];
       state.counts.poolFixturesTotal = poolSlice.totalFixtures;
       state.counts.poolFixturesUsed = poolSlice.usedCount;
       state.counts.poolFixturesRemaining = poolSlice.unusedTotalCount;
-    }
-
-    const buildReqWithRotation = {
-      ...req,
-      excludedFixtureKeys,
-      strictDistinctFixtures: excludedFixtureKeys.length > 0 || Boolean(activePool),
-    };
-
-    // Build initial selection input from active shortlist (top 50 Today / top 100 multi-day)
-    let shortlistCands = [];
-    let overflowCands = [];
-    if (activePool && poolSlice) {
-      for (const f of poolSlice.unusedShortlist) {
-        for (const bc of (f.bestCandidates || [])) shortlistCands.push(bc);
-      }
-      for (const f of poolSlice.unusedOverflow) {
-        for (const bc of (f.bestCandidates || [])) overflowCands.push(bc);
-      }
-      state.counts.candidatesQualified = shortlistCands.length + overflowCands.length;
-      state.counts.strongestCandidatesRetained = poolSlice.unusedShortlist.length;
-    } else {
-      const poolSelection = tk.selectStrongestCandidatePool(cands, rankedCandidatePoolLimit);
-      shortlistCands = poolSelection.retained;
-      state.counts.candidatesQualified = poolSelection.totalQualifying;
-      state.counts.strongestCandidatesRetained = poolSelection.retainedCount;
+      state.counts.poolCursor = poolSlice.cursor || 0;
+      state.counts.masterPoolStored = poolSlice.totalFixtures;
     }
 
     state.counts.selectionStarted = true;
-    await stage(`Selecting legs toward target ${req.target}`, 'selecting_legs', 88);
-    const checkpoints = [];
-    const onCp = (cp) => {
-      checkpoints.push(cp);
-      state.counts.selections = cp.afterSelections;
-      state.counts.combinedOdds = Math.round(cp.combinedOdds * 100) / 100;
-      state.counts.qualifyingCandidatesRemaining = cp.qualifyingCandidatesRemaining;
-      state.counts.targetReached = cp.targetReached === true;
-      state.counts.selectionCheckpoints = checkpoints.slice(-25);
-    };
-
-    let t = tk.build(shortlistCands, buildReqWithRotation, { onCheckpoint: onCp });
-
-    // Safe shortlist expansion: if the initial shortlist (50 Today / 100 multi-day) is exhausted or
-    // insufficient to reach target odds, expand into remaining ranked overflow fixtures from the
-    // already-researched scope WITHOUT repeating any finalized fixture and WITHOUT exceeding 100/200!
-    if (!t.bookable && activePool && overflowCands.length > 0) {
-      const expRes = poolLedger.expandShortlist(activePool, 0, Date.now());
-      if (expRes.expanded) {
-        state.counts.shortlistExpanded = true;
-        if (localPoolStore) localPoolStore.savePool(activePool);
-        if (cfClient.getConfig().enabled) {
-          await cfClient.savePoolSnapshot(activePool).catch(() => {});
-        }
-        await stage(
-          `Shortlist insufficient — expanding into ${expRes.promotedCount} remaining researched fixtures`,
-          'expanding_pool',
-          89
-        );
-        checkpoints.length = 0;
-        t = tk.build([...shortlistCands, ...overflowCands], buildReqWithRotation, { onCheckpoint: onCp });
-      }
+    let t;
+    let shortlistCands = [];
+    const overflowCands = [];
+    if (activePool && Array.isArray(activePool.fixtures) && activePool.fixtures.length > 0) {
+      const seqRes = await poolLedger.selectSequentialTicketFromPool(activePool, {
+        jobId: ID,
+        targetOdds: req.target,
+        maxSelections: tk.MAX_TICKET_SELECTIONS,
+        nowMs: Date.now(),
+        excludeFixtureKeys: excludedFixtureKeys,
+      });
+      state.counts.candidatesQualified = poolSlice ? poolSlice.unusedTotalCount : activePool.fixtures.length;
+      state.counts.strongestCandidatesRetained = activePool.fixtures.length;
+      state.counts.skippedCandidates = (seqRes.skipped || []).length;
+      // Keep remaining sequential eligible candidates after selected legs for verified transfer replacement/top-up
+      const chosenKeys = new Set(seqRes.reservedKeys || []);
+      shortlistCands = activePool.fixtures
+        .slice(activePool.cursor || 0)
+        .filter((f) => f && f.status === poolLedger.CANDIDATE_STATUS.AVAILABLE && !chosenKeys.has(f.fixtureKey))
+        .map((f) => poolLedger.poolEntryToLeg(f));
+      t = {
+        legs: seqRes.legs,
+        total: seqRes.totalOdds,
+        status: seqRes.status,
+        note: seqRes.ok ? '' : `Sequential pool selection reached ${seqRes.totalOdds.toFixed(2)} across ${seqRes.legs.length} selection(s); target ${req.target.toFixed(2)} not reached.`,
+        pool: activePool.fixtures.length,
+        maxSelections: tk.MAX_TICKET_SELECTIONS,
+        targetReached: seqRes.targetReached,
+        limitReached50: seqRes.limitReached50,
+        countReached: true,
+        complete: seqRes.ok,
+        bookable: seqRes.ok,
+        selectionProgress: {
+          requestedTargetOdds: req.target,
+          currentCombinedOdds: seqRes.totalOdds,
+          selectionsAccepted: seqRes.legs.length,
+          qualifyingCandidatesRemaining: seqRes.remainingEligibleCount,
+          projectedNextOdds: null,
+          targetReached: seqRes.targetReached,
+          stopReason: seqRes.stopReason,
+          startCursor: seqRes.startCursor,
+          frozen: true,
+        },
+        diversification: {
+          applied: true,
+          strictDistinctFixtures: true,
+          sequentialCursor: seqRes.startCursor,
+          skippedCandidates: (seqRes.skipped || []).length,
+        },
+      };
+    } else {
+      const buildReqWithRotation = {
+        ...req,
+        excludedFixtureKeys,
+        strictDistinctFixtures: excludedFixtureKeys.length > 0,
+      };
+      const poolSelection = tk.selectStrongestCandidatePool(cands, poolLedger.MASTER_POOL_MAX_CAPACITY);
+      shortlistCands = poolSelection.retained;
+      state.counts.candidatesQualified = poolSelection.totalQualifying;
+      state.counts.strongestCandidatesRetained = poolSelection.retainedCount;
+      t = tk.build(shortlistCands, buildReqWithRotation);
     }
 
     const frozenLegs = Object.freeze(t.legs.map((c) => Object.freeze({ ...c })));
@@ -1872,10 +1890,9 @@ async function main() {
     state.counts.projectedCombinedOdds = t.selectionProgress ? t.selectionProgress.projectedNextOdds : null;
     state.counts.targetReached = t.targetReached === true;
     state.counts.selectionStopReason = t.selectionProgress ? t.selectionProgress.stopReason : '';
-    state.counts.selectionCheckpoints = checkpoints.slice(-25);
     state.counts.selectionFrozen = true;
     state.completionStates.selectionCompleted = frozenLegs.length > 0 && t.bookable === true;
-    telemetry.recordOp('ranking_selections', `ranked ${state.counts.candidatesQualified} qualified -> ${frozenLegs.length} legs @ ${state.counts.combinedOdds} (${state.counts.selectionStopReason})`, 1);
+    telemetry.recordOp('ranking_selections', `sequential ticket from master pool -> ${frozenLegs.length} legs @ ${state.counts.combinedOdds} (${state.counts.selectionStopReason})`, 1);
     telemetry.end('ranking_selections');
     await stage(`Selections frozen (${frozenLegs.length} chosen · combined odds ${state.counts.combinedOdds})`, 'verifying_selections', 90);
 
@@ -1938,16 +1955,25 @@ async function main() {
           sport: c.sport, league: c.league, country: c.country, home: c.home, away: c.away, ts: c.ts,
           fixtureId: c.fixtureId || st.fixtureId || (srcEv && srcEv.matchId) || 0,
           seasonId: st.seasonId || 0,
-          market: c.market, outcome: c.outcome, marketFamily: c.marketFamily || '',
+          market: c.resolvedMarketLabel || c.market,
+          rawMarketName: c.rawMarketName || c.market || '',
+          rawOutcomeLabel: c.rawOutcomeLabel || c.outcome || '',
+          resolvedMarketLabel: c.resolvedMarketLabel || '',
+          outcome: c.outcome, marketFamily: c.marketFamily || '',
           approvedMarketId: c.approvedMarketId || '',
-          approvedMarketName: c.approvedMarketName || '',
+          approvedMarketName: c.resolvedMarketLabel || c.approvedMarketName || '',
           canonicalOutcome: c.canonicalOutcome || '',
           period: c.period || 'ft',
           side: c.side || '',
           teamSide: c.teamSide || '',
+          selectedTeam: c.selectedTeam || '',
           dir: c.dir || '',
           line: c.line != null ? c.line : null,
           yesNo: c.yesNo || '',
+          marketId: c.marketId || '',
+          outcomeId: c.outcomeId || '',
+          specifier: c.specifier || '',
+          ...(c.earlyWinRule ? { earlyWinRule: c.earlyWinRule } : {}),
           odds: c.odds,
           p: Math.round(c.p * 100),
           modelProbability: c.modelProbability != null ? c.modelProbability : Math.round(c.p * 1000) / 1000,
@@ -2049,7 +2075,7 @@ async function main() {
         } else if (bStageKey === 'verifying_share_code') {
           pct = 98;
         }
-        const forceTick = bStageKey === 'verifying_betslip' || bStageKey === 'verifying_share_code';
+        const forceTick = bStageKey === 'verifying_betslip' || bStageKey === 'generating_share_code' || bStageKey === 'verifying_share_code';
         await setProgress(bStageKey, bLabel, allEvents.length, pct, forceTick);
       },
     });
@@ -2066,16 +2092,25 @@ async function main() {
           sport: c.sport, league: c.league, country: c.country, home: c.home, away: c.away, ts: c.ts,
           fixtureId: c.fixtureId || st.fixtureId || (srcEv && srcEv.matchId) || 0,
           seasonId: st.seasonId || c.seasonId || 0,
-          market: c.market, outcome: c.outcome, marketFamily: c.marketFamily || '',
+          market: c.resolvedMarketLabel || c.market,
+          rawMarketName: c.rawMarketName || c.market || '',
+          rawOutcomeLabel: c.rawOutcomeLabel || c.outcome || '',
+          resolvedMarketLabel: c.resolvedMarketLabel || '',
+          outcome: c.outcome, marketFamily: c.marketFamily || '',
           approvedMarketId: c.approvedMarketId || '',
-          approvedMarketName: c.approvedMarketName || '',
+          approvedMarketName: c.resolvedMarketLabel || c.approvedMarketName || '',
           canonicalOutcome: c.canonicalOutcome || '',
           period: c.period || 'ft',
           side: c.side || '',
           teamSide: c.teamSide || '',
+          selectedTeam: c.selectedTeam || '',
           dir: c.dir || '',
           line: c.line != null ? c.line : null,
           yesNo: c.yesNo || '',
+          marketId: c.marketId || '',
+          outcomeId: c.outcomeId || '',
+          specifier: c.specifier || '',
+          ...(c.earlyWinRule ? { earlyWinRule: c.earlyWinRule } : {}),
           marketId: c.marketId || '',
           outcomeId: c.outcomeId || '',
           odds: c.odds,
@@ -2104,7 +2139,20 @@ async function main() {
     telemetry.recordOp('preparing_betslip', `${state.booking.added}/${state.ticket.legs.length} legs`, Date.now() - bookT0, { failed: !state.booking.ok });
     telemetry.end('preparing_betslip');
     log('booking:', JSON.stringify(state.booking));
-    await stage('Verifying share code', 'verifying_share_code', 98);
+    // Progressively mark any unavailable legs in the active pool so future sequential tickets skip them
+    if (activePool && Array.isArray(state.booking.unavailableLegs)) {
+      for (const u of state.booking.unavailableLegs) {
+        poolLedger.markCandidateStatus(activePool, u, poolLedger.CANDIDATE_STATUS.UNAVAILABLE, u.reason || 'unavailable_on_bangbet', Date.now());
+      }
+    }
+    if (activePool && Array.isArray(state.booking.replacedLegs)) {
+      for (const rep of state.booking.replacedLegs) {
+        if (rep && rep.original) {
+          poolLedger.markCandidateStatus(activePool, rep.original, poolLedger.CANDIDATE_STATUS.UNAVAILABLE, rep.original.reason || 'replaced_unavailable', Date.now());
+        }
+      }
+    }
+    await setProgress('verifying_share_code', 'Finalizing ticket verification', allEvents.length, 99, true);
 
     const verifiedSlipTotal = Number(state.booking.total || state.ticket.total || 0);
     const targetOddsMet = !(req.target > 1) || !!t.limitReached50 || verifiedSlipTotal + 1e-6 >= req.target;
@@ -2144,6 +2192,8 @@ async function main() {
         state.poolSummary = {
           poolId: activePool.poolId,
           poolVersion: activePool.poolVersion,
+          cursor: activePool.cursor || 0,
+          expiresAt: activePool.expiresAt || 0,
           totalFixtures: afterSlice.totalFixtures,
           usedCount: afterSlice.usedCount,
           unusedShortlistCount: afterSlice.unusedShortlist.length,
@@ -2152,7 +2202,12 @@ async function main() {
           ticketsCount: (activePool.tickets || []).filter((x) => x && x.status === 'finalized').length,
           exhausted: afterSlice.exhausted,
         };
-        if (localPoolStore) localPoolStore.savePool(activePool);
+        if (!req.isTestRun) {
+          if (localPoolStore) localPoolStore.savePool(activePool);
+          if (cfClient.getConfig().enabled) {
+            await cfClient.savePoolSnapshot(activePool).catch((e) => log('pool-sync-final', e.message));
+          }
+        }
       }
       state.status = 'done';
       state.progress = buildProgress('completed', 'Booking code ready', started, state.counts, allEvents.length, 100);

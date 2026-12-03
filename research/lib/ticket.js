@@ -33,22 +33,45 @@ function exposureGroupForMarket(marketId) {
   if (
     id === 'match_result_1x2' ||
     id === 'match_result_1x2_1up' ||
-    id === 'match_result_1x2_2up' ||
     id === 'double_chance' ||
     id === 'draw_no_bet' ||
-    id === 'asian_handicap_plus_0_5' ||
-    id === 'asian_handicap_plus_1' ||
-    id === 'any_team_to_win'
+    id === 'home_win_to_nil' ||
+    id === 'away_win_to_nil'
   ) {
     return 'match_result';
   }
-  if (id === 'total_goals' || id === 'total_over_0_5' || id === 'total_over_1_5') return 'total_goals';
-  if (id === 'team_total' || id === 'team_total_over_0_5') return 'team_total';
-  if (id === 'first_half_total_over_0_5' || id === 'first_half_double_chance') return 'first_half';
-  if (id === 'second_half_total_over_0_5' || id === 'highest_scoring_half_second') return 'second_half';
-  if (id === 'btts_no') return 'btts';
-  if (id === 'to_win_either_half' || id === 'to_score_in_both_halves_no') return 'halves_team';
-  if (id === 'corner_1x2') return 'corner_1x2';
+  if (id === 'total_goals') return 'total_goals';
+  if (id === 'home_team_total' || id === 'away_team_total') return 'team_total';
+  if (id === 'home_clean_sheet' || id === 'away_clean_sheet' || id === 'btts') return 'btts_clean_sheet';
+  if (id === 'home_score_both_halves' || id === 'away_score_both_halves') return 'score_both_halves';
+  if (
+    id === 'first_half_1x2' ||
+    id === 'first_half_double_chance' ||
+    id === 'first_half_total' ||
+    id === 'first_half_btts' ||
+    id === 'first_half_home_team_total' ||
+    id === 'first_half_away_team_total'
+  ) {
+    return 'first_half';
+  }
+  if (
+    id === 'second_half_1x2' ||
+    id === 'second_half_double_chance' ||
+    id === 'second_half_total' ||
+    id === 'second_half_btts' ||
+    id === 'second_half_home_team_total' ||
+    id === 'second_half_away_team_total'
+  ) {
+    return 'second_half';
+  }
+  if (
+    id === 'total_corners' ||
+    id === 'corner_1x2' ||
+    id === 'home_team_total_corners' ||
+    id === 'away_team_total_corners'
+  ) {
+    return 'corners';
+  }
   return id || 'other';
 }
 

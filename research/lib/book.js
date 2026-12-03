@@ -111,24 +111,67 @@ function outcomeMatchesSlip(normalizedBody, outcomeOrLeg) {
   return false;
 }
 
-// Strict verification against the full betslip container text.
-// Distinguishes e.g. "Over 2.5" from "Over 3.5" while matching "Under2.5" <-> "Under 2.5"
-// and all 9 approved market outcome synonyms from approved_markets.js.
+function periodMatchesSlip(normalizedBody, leg) {
+  const period = String((leg && leg.period) || 'ft').toLowerCase();
+  if (period === '1h') {
+    return /\b(1st half|first half|1 st half|half time|halftime|1 h|ht)\b/.test(normalizedBody);
+  }
+  if (period === '2h') {
+    return /\b(2nd half|second half|2 nd half|2 h)\b/.test(normalizedBody);
+  }
+  return true;
+}
+
+function lineMatchesSlip(normalizedBody, leg) {
+  if (leg.line == null || leg.line === '') return true;
+  const lineStr = String(Number(leg.line));
+  if (!lineStr || lineStr === 'NaN') return true;
+  return hasExactPhrase(normalizedBody, lineStr);
+}
+
+// Strict verification against the full betslip container text (Part 12).
+// Verifies fixture (home & away), outcome, exact numeric line, period (1H/2H),
+// and team-specific identity where applicable, reporting exact mismatch reasons.
 function verifySlipText(text, legs) {
   const body = normalizeSlipText(text);
   const verified = [];
   const missing = [];
+  const mismatches = [];
+  const hasFootballLeg = legs.some((leg) => !leg.sport || String(leg.sport).toLowerCase() === 'football');
+  const slipHasProhibitedFootballHandicap = hasFootballLeg && /\b(asian\s*handicap|handicap|3\s*way\s*handicap)\b/i.test(body);
   for (const leg of legs) {
+    const reasons = [];
+    const isFootball = !leg.sport || String(leg.sport).toLowerCase() === 'football';
+    if (isFootball && (leg.hcp != null || leg.handicap != null || approvedMarkets.isProhibitedHandicapText(leg.market, leg.outcome) || slipHasProhibitedFootballHandicap)) {
+      reasons.push('prohibited_handicap_market');
+    }
     const okHome = teamMatchesSlip(body, leg.home);
+    if (!okHome) reasons.push('home_team_missing');
     const okAway = teamMatchesSlip(body, leg.away);
+    if (!okAway) reasons.push('away_team_missing');
     const okOutcome = outcomeMatchesSlip(body, leg);
-    if (okHome && okAway && okOutcome) {
+    if (!okOutcome) reasons.push('outcome_mismatch');
+    const okLine = lineMatchesSlip(body, leg);
+    if (!okLine) reasons.push(`line_mismatch (${leg.line})`);
+    const okPeriod = periodMatchesSlip(body, leg);
+    if (!okPeriod) reasons.push(`period_mismatch (${leg.period})`);
+    if (leg.selectedTeam && !teamMatchesSlip(body, leg.selectedTeam)) {
+      reasons.push(`selected_team_mismatch (${leg.selectedTeam})`);
+    }
+    if (reasons.length === 0) {
       verified.push(leg);
     } else {
       missing.push(leg);
+      mismatches.push({
+        home: leg.home,
+        away: leg.away,
+        market: leg.market,
+        outcome: leg.outcome,
+        reasons,
+      });
     }
   }
-  return { ok: missing.length === 0, verified, missing };
+  return { ok: missing.length === 0, verified, missing, mismatches };
 }
 
 // Read the actual selection count shown on BangBet's betslip navigation button (never .rapid-betslip).
@@ -239,11 +282,14 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
   const isFootballLeg = !leg.sport || String(leg.sport).toLowerCase() === 'football';
   let legApproved;
   if (isFootballLeg) {
-    legApproved = leg.approvedMarketId
-      ? (approvedMarkets.isApprovedMarketId(leg.approvedMarketId)
-        ? { approved: true, approvedMarketId: leg.approvedMarketId }
-        : { approved: false, reason: 'unapproved_football_market_id' })
-      : approvedMarkets.matchApprovedMarket(leg.market, leg.outcome, { home: leg.home, away: leg.away });
+    const strictCheck = approvedMarkets.validateFootballLegStrict(leg);
+    if (!strictCheck.valid) {
+      legApproved = { approved: false, reason: strictCheck.reason };
+    } else {
+      legApproved = { approved: true, approvedMarketId: strictCheck.approvedMarketId };
+      if (!leg.selectedTeam && strictCheck.selectedTeam) leg.selectedTeam = strictCheck.selectedTeam;
+      if (!leg.resolvedMarketLabel && strictCheck.resolvedMarketLabel) leg.resolvedMarketLabel = strictCheck.resolvedMarketLabel;
+    }
   } else {
     const mid = String(leg.approvedMarketId || '').trim();
     if (mid && approvedMarkets.isApprovedMarketId(mid)) {
@@ -312,11 +358,10 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
     diag.unavailable = true;
     return { ok: false, unavailable: true, fatalSlipState: false, why: diag.why, diag };
   }
-  const r = m.odds / leg.odds;
-  if (r < 0.7 || r > 1.4) {
-    diag.why = `the odds changed a lot: ${leg.odds} to ${m.odds}`;
-    diag.unavailable = true;
-    return { ok: false, unavailable: true, fatalSlipState: false, why: diag.why, diag };
+  // Part 11.3: If odds changed while the exact market & selection remain available,
+  // refresh the odds and keep the candidate eligible (never invalidate solely on price movement).
+  if (Math.abs(m.odds - leg.odds) > 0.005) {
+    diag.oddsRefreshed = true;
   }
   if (m.i < 0) {
     diag.why = 'the price was found in data, not on the page, so it cannot be clicked';
@@ -733,13 +778,54 @@ async function locateShareBetControl(page) {
   return diag;
 }
 
+// Read ALL text inside BangBet's full betslip container, scrolling through any scrollable
+// selection list on large (10–50 leg) tickets so virtualized or off-screen legs are never missed.
 async function readFullSlipText(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
+    let container = null;
     for (const sel of ['.betslip-container', '.betslip-wrapper']) {
       const el = document.querySelector(sel);
-      if (el && el.getBoundingClientRect().height > 200) return (el.innerText || '').trim();
+      if (el && el.getBoundingClientRect().height > 200) {
+        container = el;
+        break;
+      }
     }
-    return '';
+    if (!container) return '';
+    const chunks = [];
+    const seen = new Set();
+    const collect = () => {
+      const txt = (container.innerText || '').trim();
+      if (!txt) return;
+      for (const line of txt.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          chunks.push(clean);
+        }
+      }
+    };
+    collect();
+    // Find any scrollable list inside the betslip drawer (large 15–50 leg slips)
+    const scrollables = [container, ...container.querySelectorAll('*')].filter((n) => {
+      try {
+        return n.scrollHeight > n.clientHeight + 40 && n.clientHeight > 100;
+      } catch (_) {
+        return false;
+      }
+    });
+    const scroller = scrollables[0] || null;
+    if (scroller && scroller.scrollHeight > scroller.clientHeight + 40) {
+      const origTop = scroller.scrollTop;
+      const step = Math.max(200, Math.floor(scroller.clientHeight * 0.75));
+      for (let pos = 0; pos <= scroller.scrollHeight + step; pos += step) {
+        scroller.scrollTop = pos;
+        await new Promise((r) => setTimeout(r, 60));
+        collect();
+        if (pos >= scroller.scrollHeight) break;
+      }
+      scroller.scrollTop = origTop;
+    }
+    return chunks.join('\n') || (container.innerText || '').trim();
   }).catch(() => '');
 }
 
@@ -779,9 +865,18 @@ async function share(site, page, legs) {
     } catch (_) {}
   }
 
-  // Re-read the full betslip container text strictly (never whole document.body)
-  const slipText = (await readFullSlipText(page)) || panel.containerText;
-  const verified = verifySlipText(slipText, legs);
+  // Re-read the full betslip container text strictly (never whole document.body),
+  // retrying once after 800ms if async betslip DOM rendering lags on large multi-leg tickets.
+  let slipText = (await readFullSlipText(page)) || panel.containerText;
+  let verified = verifySlipText(slipText, legs);
+  if (!verified.ok && legs.length >= 2) {
+    await sleep(800);
+    const retryText = await readFullSlipText(page);
+    if (retryText) {
+      slipText = retryText;
+      verified = verifySlipText(slipText, legs);
+    }
+  }
   const currentSlipCount = await readSlipCount(page);
   const unexpectedCount = (currentSlipCount > legs.length);
   out.verifiedLegs = verified.verified.map((l) => `${l.home} v ${l.away} (${l.outcome})`);
@@ -1123,13 +1218,7 @@ async function verifyBookingCode(site, code, legs) {
     await page.locator('.betslip-container:visible, .betslip-wrapper:visible, .betslip-nav-container:visible, [class*="betslip-nav" i]:visible').first().waitFor({ state: 'visible', timeout: 25000 }).catch(() => {});
     await sleep(1000);
     if (typeof site.dismiss === 'function') await site.dismiss(page).catch(() => {});
-    const readFullSlipText = async () => page.evaluate(() => {
-      for (const sel of ['.betslip-container', '.betslip-wrapper']) {
-        const el = document.querySelector(sel);
-        if (el && el.getBoundingClientRect().height > 200) return (el.innerText || '').trim();
-      }
-      return '';
-    }).catch(() => '');
+    const readDrawerText = () => readFullSlipText(page);
 
     // Wait up to 8s for ?bookingCode=<code> to auto-populate the betslip count or drawer
     let loadedCount = 0;
@@ -1137,7 +1226,7 @@ async function verifyBookingCode(site, code, legs) {
     const autoWaitStart = Date.now();
     while (Date.now() - autoWaitStart < 8000) {
       loadedCount = await readSlipCount(page);
-      slipText = await readFullSlipText();
+      slipText = await readDrawerText();
       if (loadedCount > 0 || slipText.length > 40) break;
       await sleep(400);
     }
@@ -1146,7 +1235,7 @@ async function verifyBookingCode(site, code, legs) {
     if (loadedCount > 0 && slipText.length < 40) {
       await openFullBetslip(page);
       await sleep(700);
-      slipText = await readFullSlipText();
+      slipText = await readDrawerText();
     }
 
     // If ?bookingCode= did not auto-populate the slip, open betslip and submit via BangBet's "Load Code" input
@@ -1182,12 +1271,12 @@ async function verifyBookingCode(site, code, legs) {
     let openedDrawerInWait = false;
     while (Date.now() - waitStart < 15000) {
       loadedCount = await readSlipCount(page);
-      slipText = await readFullSlipText();
+      slipText = await readDrawerText();
       if (loadedCount > 0 && slipText.length < 40 && !openedDrawerInWait) {
         openedDrawerInWait = true;
         await openFullBetslip(page);
         await sleep(600);
-        slipText = await readFullSlipText();
+        slipText = await readDrawerText();
       }
       const checkNow = verifySlipText(slipText, legs);
       if (checkNow.ok && (loadedCount === legs.length || slipText.length > 30)) break;
@@ -1543,6 +1632,7 @@ async function book(site, legs, deadline, scope = 'today', req = null, opts = {}
         }
       } else {
         res.ok = false;
+        res.code = '';
         res.diagnostics.failureStage = slipMissing.length > 0 ? 'slip_verification' : 'share_code_extraction';
         res.why = s.why || 'every added selection was verified in the betslip, but BangBet did not return a booking code. A share link alone is not confirmation.';
       }

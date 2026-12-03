@@ -491,3 +491,103 @@ test('Cloudflare Worker: throttles GitHub API checks when heartbeat is fresh, ha
   assert.equal(recentData.jobs[0].status, 'no_qualifying');
   assert.ok(kvReads <= 2, `GET /jobs/recent should use <= 2 KV reads, got ${kvReads}`);
 });
+
+test('Cloudflare Worker: POST /pools/clear deletes active master pools and pointers while preserving tickets, jobs, and multi-day Kampala expiry', async () => {
+  const kv = createMemoryKv();
+  const env = makeEnv(kv);
+  const nowDay1Late = Date.UTC(2026, 10, 29, 20, 30, 0); // 23:30 Africa/Kampala
+  const nowDay2Early = Date.UTC(2026, 10, 29, 22, 0, 0); // 01:00 Africa/Kampala (past midnight!)
+  const kickoffDay2 = Date.UTC(2026, 10, 30, 14, 0, 0);  // 17:00 Africa/Kampala Day 2
+  const mockFetch = async (url) => {
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+  };
+
+  // Seed unrelated persistent state that MUST NOT be deleted by /pools/clear
+  await handleRequest(new Request('https://worker.test/tickets/t_keep/confirm-used', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bookingCode: 'KEEP1', selections: [{ fixtureId: 901, home: 'A', away: 'B' }] }),
+  }), env, {});
+
+  // Create a 2-day pool via POST /jobs
+  const j1Res = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_2day', params: { sports: ['football'], scope: 'range', dateFrom: '2026-11-29', dateTo: '2026-11-30', target: 20, appInitiated: true } }),
+  }), env, {}, { fetch: mockFetch, now: () => nowDay1Late });
+  assert.equal(j1Res.status, 202);
+  const j1 = await j1Res.json();
+  const poolId = j1.poolId;
+
+  // Runner syncs pool with Day 2 kickoff
+  const syncRes = await handleRequest(new Request(`https://worker.test/pools/${poolId}/sync`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pool: {
+        poolId,
+        baseKey: poolId.replace(/^pool_/, '').replace(/_v1$/, ''),
+        poolVersion: 1,
+        cursor: 0,
+        expiresAt: kickoffDay2,
+        fixtures: [
+          { fixtureKey: 'id:201', fixtureId: 201, home: 'Inter', away: 'Milan', ts: kickoffDay2, kickoffTs: kickoffDay2, eligible: true, assigned: false, status: 'available' },
+        ],
+        tickets: [],
+        reservations: {},
+      },
+    }),
+  }), env, {}, { fetch: mockFetch, now: () => nowDay1Late });
+  assert.equal(syncRes.status, 200);
+
+  // Past Kampala midnight (01:00 Day 2) -> pool MUST STILL BE ACTIVE & REUSED!
+  const j2Res = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_2day_after_midnight', params: { sports: ['football'], scope: 'range', dateFrom: '2026-11-29', dateTo: '2026-11-30', target: 20, appInitiated: true } }),
+  }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
+  assert.equal(j2Res.status, 202);
+  const j2 = await j2Res.json();
+  assert.equal(j2.poolReused, true, '2-day pool must NOT expire at Kampala midnight while Day 2 fixtures remain');
+  assert.equal(j2.poolId, poolId);
+
+  // Unauthenticated /pools/clear MUST fail with 401
+  const unauthClear = await handleRequest(new Request('https://worker.test/pools/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
+  assert.equal(unauthClear.status, 401);
+
+  // Authenticated POST /pools/clear deletes active pool + pointers and verifies deletion
+  const clearRes = await handleRequest(new Request('https://worker.test/pools/clear', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
+  assert.equal(clearRes.status, 200);
+  const clearData = await clearRes.json();
+  assert.equal(clearData.ok, true);
+  assert.equal(clearData.cleared, true);
+  assert.ok(clearData.clearedPoolIds.includes(poolId));
+
+  // GET /pools/:id now returns 404
+  const getAfterClear = await handleRequest(new Request(`https://worker.test/pools/${poolId}`, {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
+  assert.equal(getAfterClear.status, 404);
+
+  // Unrelated confirmed-used ticket and job records MUST remain intact!
+  const ticketsAfter = await handleRequest(new Request('https://worker.test/tickets/confirmed-used', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {});
+  const ticketsJson = await ticketsAfter.json();
+  assert.equal(ticketsJson.count, 1);
+  assert.equal(ticketsJson.tickets[0].bookingCode, 'KEEP1');
+
+  const jobAfter = await handleRequest(new Request('https://worker.test/jobs/job_2day', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => nowDay2Early });
+  assert.equal(jobAfter.status, 200);
+});

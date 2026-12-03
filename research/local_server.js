@@ -288,6 +288,18 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, cancelled: true });
   }
 
+  if (req.method === 'POST' && u.pathname === '/pools/clear') {
+    let body = {};
+    try {
+      body = JSON.parse((await readBody(req)) || '{}');
+    } catch (_) {}
+    const resClear = POOL_STORE.clearActivePools({
+      baseKey: body && body.baseKey ? String(body.baseKey).trim() : null,
+      nowMs: Date.now(),
+    });
+    return json(res, resClear.ok ? 200 : 500, resClear);
+  }
+
   if (req.method === 'GET' && u.pathname === '/pools/status') {
     const sports = String(u.searchParams.get('sports') || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     const scope = String(u.searchParams.get('scope') || 'today').trim().toLowerCase();

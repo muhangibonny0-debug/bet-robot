@@ -20,12 +20,14 @@ const TERMINAL_STATUSES = new Set([
 
 const JOB_TTL_SECONDS = 7 * 24 * 3600; // 7 days auto-cleanup on free KV
 const POOL_TTL_SECONDS = 7 * 24 * 3600;
+const MASTER_POOL_MAX_CAPACITY = 100;
 const RESERVATION_TTL_MS = 30 * 60 * 1000;
 const KAMPALA_OFFSET_MS = 3 * 60 * 60 * 1000;
 const ACTIVE_KEY = 'meta:active_job';
 const CONFIRMED_USED_KEY = 'meta:confirmed_used_tickets';
 const RECENT_JOBS_KEY = 'meta:recent_jobs';
 const DELETED_TICKETS_KEY = 'meta:deleted_tickets';
+const ACTIVE_POOLS_INDEX_KEY = 'meta:active_pools';
 
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -238,8 +240,9 @@ export function resolveWorkerDateBoundaries(params = {}, nowMs = Date.now()) {
     spanDays,
     multiDay,
     timezone: 'Africa/Kampala',
-    researchScopeLimit: multiDay ? 200 : 100,
-    initialShortlistLimit: multiDay ? 100 : 50,
+    masterPoolMaxCapacity: MASTER_POOL_MAX_CAPACITY,
+    researchScopeLimit: MASTER_POOL_MAX_CAPACITY,
+    initialShortlistLimit: MASTER_POOL_MAX_CAPACITY,
   };
 }
 
@@ -258,7 +261,7 @@ export async function computePoolIdentityWorker(params = {}, poolVersion = 1, no
     startDate: bounds.startDate,
     endDate: bounds.endDate,
     timezone: bounds.timezone,
-    researchScopeLimit: bounds.researchScopeLimit,
+    masterPoolMaxCapacity: MASTER_POOL_MAX_CAPACITY,
     markets,
   });
   const buf = new TextEncoder().encode(baseCanonical);
@@ -275,12 +278,33 @@ export async function computePoolIdentityWorker(params = {}, poolVersion = 1, no
       startDate: bounds.startDate,
       endDate: bounds.endDate,
       timezone: bounds.timezone,
-      researchScopeLimit: bounds.researchScopeLimit,
-      initialShortlistLimit: bounds.initialShortlistLimit,
+      masterPoolMaxCapacity: MASTER_POOL_MAX_CAPACITY,
+      researchScopeLimit: MASTER_POOL_MAX_CAPACITY,
+      initialShortlistLimit: MASTER_POOL_MAX_CAPACITY,
       markets,
       poolVersion: version,
     },
   };
+}
+
+function isWorkerPoolExpired(pool, nowMs = Date.now()) {
+  if (!pool || typeof pool !== 'object' || !Array.isArray(pool.fixtures)) return true;
+  if (pool.cleared === true) return true;
+  if (!pool.fixtures.length) return true;
+  let hasUsable = false;
+  let maxRemainingKo = 0;
+  for (const f of pool.fixtures) {
+    if (!f) continue;
+    const st = f.status || (f.assigned || f.consumed ? 'consumed' : (f.stale || f.eligible === false ? 'unavailable' : 'available'));
+    if (st === 'consumed' || st === 'unavailable' || st === 'skipped' || st === 'expired' || f.assigned || f.consumed) continue;
+    const ko = Number(f.kickoffTs || f.ts || 0);
+    if (ko > 0 && nowMs >= ko) continue;
+    hasUsable = true;
+    if (ko > maxRemainingKo) maxRemainingKo = ko;
+  }
+  if (!hasUsable) return true;
+  if (maxRemainingKo > 0 && nowMs >= maxRemainingKo) return true;
+  return false;
 }
 
 function prunePoolReservations(pool, nowMs = Date.now()) {
@@ -340,10 +364,14 @@ function summarizePool(pool, nowMs = Date.now()) {
     poolId: pool.poolId,
     baseKey: pool.baseKey,
     poolVersion: pool.poolVersion || 1,
+    cursor: Math.max(0, Number(pool.cursor) || 0),
+    expiresAt: Number(pool.expiresAt) || 0,
+    expired: isWorkerPoolExpired(pool, nowMs),
+    cleared: pool.cleared === true,
     identity: pool.identity || null,
-    researchScopeLimit: pool.researchScopeLimit || (pool.identity && pool.identity.researchScopeLimit) || 100,
-    shortlistLimit: pool.shortlistLimit || (pool.identity && pool.identity.initialShortlistLimit) || 50,
-    expandedShortlistLimit: pool.expandedShortlistLimit || pool.shortlistLimit || 50,
+    researchScopeLimit: pool.capacity || pool.researchScopeLimit || MASTER_POOL_MAX_CAPACITY,
+    shortlistLimit: pool.capacity || pool.shortlistLimit || MASTER_POOL_MAX_CAPACITY,
+    expandedShortlistLimit: pool.capacity || pool.expandedShortlistLimit || MASTER_POOL_MAX_CAPACITY,
     shortlistExpansions: pool.shortlistExpansions || 0,
     totalFixtures: fixtures.length,
     usedCount,
@@ -401,23 +429,40 @@ function finalizePoolTicketInWorker(pool, ticketRec, nowMs = Date.now()) {
   if (conflicts.length) {
     return { ok: false, error: `Duplicate fixture assignment blocked (${conflicts.length} conflict(s)).`, conflicts };
   }
+  let maxConsumedIdx = -1;
+  const list = Array.isArray(pool.fixtures) ? pool.fixtures : [];
   for (const leg of legs) {
     const keys = normalizeFixtureKeys(leg);
     for (const k of keys) assignedKeys.push(k);
-    const f = (pool.fixtures || []).find(
+    const idx = list.findIndex(
       (item) => keys.includes(item.fixtureKey) || (Array.isArray(item.altKeys) && keys.some((k) => item.altKeys.includes(k)))
     );
-    if (f) {
+    if (idx >= 0) {
+      const f = list[idx];
+      f.status = 'consumed';
+      f.consumed = true;
+      f.consumedByTicketId = ticketRec.ticketId;
+      f.consumedAt = nowMs;
       f.assigned = true;
       f.reservedByJobId = null;
       f.reservedUntil = 0;
       f.ticketIds = Array.isArray(f.ticketIds) ? f.ticketIds : [];
       if (!f.ticketIds.includes(ticketRec.ticketId)) f.ticketIds.push(ticketRec.ticketId);
+      if (idx > maxConsumedIdx) maxConsumedIdx = idx;
     }
   }
   if (pool.reservations && pool.reservations[ticketRec.ticketId]) {
     delete pool.reservations[ticketRec.ticketId];
   }
+  let nextCursor = Math.max(Number(pool.cursor) || 0, maxConsumedIdx + 1);
+  while (nextCursor < list.length) {
+    const f = list[nextCursor];
+    if (!f) { nextCursor++; continue; }
+    const st = f.status || (f.assigned || f.consumed ? 'consumed' : (f.stale || f.eligible === false ? 'unavailable' : 'available'));
+    if (st === 'available' || st === 'reserved') break;
+    nextCursor++;
+  }
+  pool.cursor = nextCursor;
   pool.tickets.push({
     ticketId: ticketRec.ticketId,
     bookingCode: String(ticketRec.bookingCode || '').trim(),
@@ -426,10 +471,11 @@ function finalizePoolTicketInWorker(pool, ticketRec, nowMs = Date.now()) {
     targetOdds: Number(ticketRec.targetOdds) || 0,
     legsCount: legs.length,
     finalizedAt: nowMs,
+    cursorAfter: pool.cursor,
     fixtureKeys: [...new Set(assignedKeys)],
   });
   pool.updatedAt = nowMs;
-  return { ok: true, alreadyFinalized: false, assignedCount: legs.length };
+  return { ok: true, alreadyFinalized: false, assignedCount: legs.length, cursor: pool.cursor };
 }
 
 function ghHeaders(env) {
@@ -555,6 +601,44 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
       verified: false,
       note: 'Coordinator rejected unverified completion: ticket has zero legs.',
     };
+  }
+  const TEAM_SPECIFIC_FOOTBALL_IDS = new Set([
+    'home_team_total', 'away_team_total', 'home_clean_sheet', 'away_clean_sheet',
+    'home_score_both_halves', 'away_score_both_halves', 'home_win_to_nil', 'away_win_to_nil',
+    'first_half_home_team_total', 'first_half_away_team_total',
+    'second_half_home_team_total', 'second_half_away_team_total',
+    'home_team_total_corners', 'away_team_total_corners',
+  ]);
+  for (const leg of legs) {
+    if (!leg || typeof leg !== 'object') continue;
+    const sp = String(leg.sport || 'football').toLowerCase();
+    if (sp !== 'football') continue;
+    const mkt = String(leg.resolvedMarketLabel || leg.market || leg.approvedMarketName || '');
+    const out = String(leg.outcome || '');
+    if (leg.hcp != null || leg.handicap != null || /\b(asian\s*handicap|european\s*handicap|handicap|3\s*way\s*handicap|goal\s*handicap|ah\s*[+-])\b/i.test(`${mkt} ${out}`)) {
+      return {
+        status: 'booking_failed',
+        verified: false,
+        note: `Coordinator rejected prohibited football handicap leg: ${mkt} / ${out}`,
+      };
+    }
+    const mid = String(leg.approvedMarketId || '');
+    if (TEAM_SPECIFIC_FOOTBALL_IDS.has(mid)) {
+      const selTeam = String(leg.selectedTeam || '').trim();
+      const home = String(leg.home || '').trim();
+      const away = String(leg.away || '').trim();
+      const mktLow = mkt.toLowerCase();
+      const hasExplicitTeam = (selTeam && mktLow.includes(selTeam.toLowerCase()))
+        || (home && mktLow.includes(home.toLowerCase()))
+        || (away && mktLow.includes(away.toLowerCase()));
+      if (!selTeam && !hasExplicitTeam) {
+        return {
+          status: 'booking_failed',
+          verified: false,
+          note: `Coordinator rejected team-specific football leg missing explicit team identity: ${mkt} / ${out}`,
+        };
+      }
+    }
   }
   if (booking.codeVerifiedIndependently === false) {
     return {
@@ -920,8 +1004,21 @@ export async function handleRequest(request, env, ctx, deps = {}) {
           poolId,
           poolVersion: incoming.poolVersion || 1,
           updatedAt: nowMs,
+          expiresAt: incoming.expiresAt || 0,
         }, POOL_TTL_SECONDS);
       }
+      // Track active master pool pointers in dedicated index so POST /pools/clear
+      // deletes ONLY active master pools without touching unrelated KV records.
+      const poolIndex = (await readJsonKv(kv, ACTIVE_POOLS_INDEX_KEY)) || { entries: [] };
+      const entries = Array.isArray(poolIndex.entries) ? poolIndex.entries : [];
+      const filtered = entries.filter((e) => e && e.poolId !== poolId);
+      filtered.push({
+        poolId,
+        baseKey: incoming.baseKey || '',
+        poolVersion: incoming.poolVersion || 1,
+        updatedAt: nowMs,
+      });
+      await writeJsonKv(kv, ACTIVE_POOLS_INDEX_KEY, { entries: filtered.slice(-25), updatedAt: nowMs }, POOL_TTL_SECONDS);
       return json({ ok: true, poolId, summary: summarizePool(incoming, nowMs) });
     }
 
@@ -1111,7 +1208,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       resolvedPoolInfo = await computePoolIdentityWorker(params, Number(latestPointer.poolVersion) + 1, nowMs);
     } else if (latestPointer && latestPointer.poolId) {
       const candidatePool = await readJsonKv(kv, `pool:${latestPointer.poolId}`);
-      if (candidatePool && Array.isArray(candidatePool.fixtures)) {
+      if (candidatePool && Array.isArray(candidatePool.fixtures) && !isWorkerPoolExpired(candidatePool, nowMs)) {
         existingPool = candidatePool;
         resolvedPoolInfo = {
           poolId: candidatePool.poolId,
@@ -1119,6 +1216,8 @@ export async function handleRequest(request, env, ctx, deps = {}) {
           poolVersion: candidatePool.poolVersion || latestPointer.poolVersion || 1,
           identity: candidatePool.identity || basePoolInfo.identity,
         };
+      } else if (latestPointer.poolVersion) {
+        resolvedPoolInfo = await computePoolIdentityWorker(params, Number(latestPointer.poolVersion) + 1, nowMs);
       }
     }
 
@@ -1435,6 +1534,83 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       alreadyConfirmed: !!existing,
       selectionsCount: entry.selections.length,
     });
+  }
+
+  // POST /pools/clear — targeted deletion of active master research pool(s), sequential cursor,
+  // candidate consumption state, and pool_latest pointers (Part 13 hidden advanced settings control).
+  // NEVER touches credentials, confirmed-used tickets, deleted tickets, historical jobs, or entire KV.
+  if (request.method === 'POST' && pathname === '/pools/clear') {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch (_) {}
+    const targetPoolId = body && body.poolId ? sanitizeId(body.poolId) : '';
+    const targetBaseKey = body && body.baseKey ? sanitizeId(body.baseKey) : '';
+
+    const poolIndex = (await readJsonKv(kv, ACTIVE_POOLS_INDEX_KEY)) || { entries: [] };
+    const entries = Array.isArray(poolIndex.entries) ? poolIndex.entries : [];
+    const clearedPoolIds = new Set();
+    const clearedBaseKeys = new Set();
+    const keptEntries = [];
+
+    for (const e of entries) {
+      if (!e || !e.poolId) continue;
+      const matchesTarget = (!targetPoolId && !targetBaseKey)
+        || (targetPoolId && e.poolId === targetPoolId)
+        || (targetBaseKey && e.baseKey === targetBaseKey);
+      if (matchesTarget) {
+        await kv.delete(`pool:${e.poolId}`);
+        clearedPoolIds.add(e.poolId);
+        if (e.baseKey) {
+          await kv.delete(`pool_latest:${e.baseKey}`);
+          clearedBaseKeys.add(e.baseKey);
+        }
+      } else {
+        keptEntries.push(e);
+      }
+    }
+
+    if (targetPoolId && !clearedPoolIds.has(targetPoolId)) {
+      const existing = await readJsonKv(kv, `pool:${targetPoolId}`);
+      await kv.delete(`pool:${targetPoolId}`);
+      clearedPoolIds.add(targetPoolId);
+      if (existing && existing.baseKey) {
+        await kv.delete(`pool_latest:${existing.baseKey}`);
+        clearedBaseKeys.add(existing.baseKey);
+      }
+    }
+    if (targetBaseKey && !clearedBaseKeys.has(targetBaseKey)) {
+      const ptr = await readJsonKv(kv, `pool_latest:${targetBaseKey}`);
+      if (ptr && ptr.poolId) {
+        await kv.delete(`pool:${ptr.poolId}`);
+        clearedPoolIds.add(ptr.poolId);
+      }
+      await kv.delete(`pool_latest:${targetBaseKey}`);
+      clearedBaseKeys.add(targetBaseKey);
+    }
+
+    if (keptEntries.length === 0) {
+      await kv.delete(ACTIVE_POOLS_INDEX_KEY);
+    } else {
+      await writeJsonKv(kv, ACTIVE_POOLS_INDEX_KEY, { entries: keptEntries, updatedAt: nowMs }, POOL_TTL_SECONDS);
+    }
+
+    // Confirm deletion by verifying cleared keys are gone
+    let confirmed = true;
+    for (const pid of clearedPoolIds) {
+      if (await readJsonKv(kv, `pool:${pid}`)) confirmed = false;
+    }
+    for (const bk of clearedBaseKeys) {
+      if (await readJsonKv(kv, `pool_latest:${bk}`)) confirmed = false;
+    }
+
+    return json({
+      ok: confirmed,
+      cleared: confirmed,
+      clearedPoolIds: [...clearedPoolIds],
+      clearedBaseKeys: [...clearedBaseKeys],
+      clearedAt: nowMs,
+    }, confirmed ? 200 : 500);
   }
 
   return json({ ok: false, error: 'Not found.' }, 404);
