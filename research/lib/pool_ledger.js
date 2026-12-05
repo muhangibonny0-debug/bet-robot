@@ -26,7 +26,7 @@ const dates = require('./dates');
 const { competitionKeyForEvent } = require('./league_priority');
 
 const DEFAULT_RESERVATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const MASTER_POOL_MAX_CAPACITY = 100;
+const MASTER_POOL_MAX_CAPACITY = 200;
 const DEFAULT_MAX_PER_COMPETITION = 5;
 const MAX_TICKET_SELECTIONS = 50;
 const POOL_SCHEMA_VERSION = 2;
@@ -736,6 +736,7 @@ async function selectSequentialTicketFromPool(pool, {
   pruneExpiredReservations(pool, nowMs);
   refreshCandidateExpirations(pool, nowMs);
 
+  const poolUsedKeys = collectUnavailableFixtureKeys(pool, nowMs, jid);
   const extraExcluded = new Set(Array.isArray(excludeFixtureKeys) ? excludeFixtureKeys : []);
   const startCursor = Math.max(0, Math.min(pool.fixtures.length, Number(pool.cursor) || 0));
   const selectedEntries = [];
@@ -763,9 +764,16 @@ async function selectSequentialTicketFromPool(pool, {
     const entry = pool.fixtures[idx];
     if (!entry) continue;
 
-    // 1. Check status / consumption / concurrency lock
+    // 1. Check status / consumption / prior ticket assignment / concurrency lock (NEVER reuse a match across tickets)
+    const entryKeys = [entry.fixtureKey, ...(entry.altKeys || [])].filter(Boolean);
     const st = normalizeCandidateStatus(entry, nowMs);
-    if (st === CANDIDATE_STATUS.CONSUMED || entry.assigned || entry.consumed) {
+    if (
+      st === CANDIDATE_STATUS.CONSUMED ||
+      entry.assigned ||
+      entry.consumed ||
+      (Array.isArray(entry.ticketIds) && entry.ticketIds.length > 0) ||
+      entryKeys.some((k) => poolUsedKeys.has(k))
+    ) {
       continue;
     }
     if (st === CANDIDATE_STATUS.UNAVAILABLE || st === CANDIDATE_STATUS.SKIPPED || st === CANDIDATE_STATUS.EXPIRED) {
@@ -775,8 +783,8 @@ async function selectSequentialTicketFromPool(pool, {
       skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'reserved_by_concurrent_request' });
       continue;
     }
-    if (extraExcluded.has(entry.fixtureKey) || (entry.altKeys || []).some((k) => extraExcluded.has(k))) {
-      skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'excluded_for_mismatch_or_retry' });
+    if (entryKeys.some((k) => extraExcluded.has(k)) || entryKeys.some((k) => usedFixtureKeys.has(k))) {
+      skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'excluded_already_used_fixture' });
       continue;
     }
 

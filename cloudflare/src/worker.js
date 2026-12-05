@@ -20,7 +20,7 @@ const TERMINAL_STATUSES = new Set([
 
 const JOB_TTL_SECONDS = 7 * 24 * 3600; // 7 days auto-cleanup on free KV
 const POOL_TTL_SECONDS = 7 * 24 * 3600;
-const MASTER_POOL_MAX_CAPACITY = 100;
+const MASTER_POOL_MAX_CAPACITY = 200;
 const RESERVATION_TTL_MS = 30 * 60 * 1000;
 const KAMPALA_OFFSET_MS = 3 * 60 * 60 * 1000;
 const ACTIVE_KEY = 'meta:active_job';
@@ -892,7 +892,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     const incomingStatus = String(payload.status || existing.status || 'running');
     const verified = verifyRunnerCompletion(incomingStatus, payload, existing);
-    const finalStatus = existing.status === 'cancelled' ? 'cancelled' : verified.status;
+    let finalStatus = existing.status === 'cancelled' ? 'cancelled' : verified.status;
 
     // Persist pool snapshot if runner included one, and handle verified finalization / release
     const effectivePoolId = sanitizeId(payload.poolId || existing.poolId || '');
@@ -941,6 +941,8 @@ export async function handleRequest(request, env, ctx, deps = {}) {
             // Prevent duplicate fixture assignment across finalized tickets
             verified.verified = false;
             verified.note = finRes.error || 'Duplicate fixture assignment detected.';
+            finalStatus = 'booking_failed';
+            releasePoolJobReservation(pool, id, nowMs);
           }
         } else {
           // Failed / incomplete / cancelled / booking_failed / timed_out NEVER permanently consumes fixtures
@@ -970,6 +972,15 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     };
     if (!verified.verified && verified.note) {
       merged.error = merged.error ? `${merged.error} | ${verified.note}` : verified.note;
+    }
+    // Enforce accurate progress bounds: 100% ONLY when verified done; 1..99% while active
+    if (merged.progress && typeof merged.progress === 'object') {
+      if (finalStatus === 'done' && verified.verified) {
+        merged.progress.percent = 100;
+        merged.progress.estimatedRemainingSec = 0;
+      } else if (typeof merged.progress.percent === 'number') {
+        merged.progress.percent = Math.max(1, Math.min(99, Math.round(merged.progress.percent)));
+      }
     }
     // Preserve pending target update if selection is not yet locked
     if (existing.pendingTarget && !merged.targetLocked) {
@@ -1299,9 +1310,9 @@ export async function handleRequest(request, env, ctx, deps = {}) {
         stageLabel: existingPoolSummary
           ? `Queued: Generating next distinct ticket from pool (${existingPoolSummary.unusedTotalCount} unused remaining)...`
           : 'Queued: GitHub Actions runner starting...',
-        percent: null,
+        percent: 1,
         elapsedSec: 0,
-        estimatedRemainingSec: null,
+        estimatedRemainingSec: existingPoolSummary ? 45 : 180,
         targetOdds: Number(params.target) || 0,
         targetLocked: false,
         targetEditable: true,

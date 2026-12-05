@@ -169,7 +169,7 @@ function selectionUtilityScore(c, target = 0) {
 // Retain the strongest N qualifying candidates (Part 5: 100 strongest candidates on long ranges)
 // strictly ranked by statistical evidence quality (modelProbability, confidenceScore, score).
 // Preserves at least the strongest pick per distinct fixture first so candidate diversity is maintained.
-function selectStrongestCandidatePool(cands, maxRetained = 100) {
+function selectStrongestCandidatePool(cands, maxRetained = 200) {
   const list = Array.isArray(cands) ? cands : [];
   const qualifying = list.filter((c) => (
     c && c.evKey &&
@@ -247,7 +247,7 @@ function build(cands, req = {}, opts = {}) {
 
     // Distinct-ticket pool rotation: strictly exclude ANY fixture already assigned to a finalized
     // ticket (or actively reserved) in the current research pool.
-    if (strictDistinctFixtures && fixtureIdentityKeys(c).some((k) => excludedFixtureKeySet.has(k))) {
+    if ((strictDistinctFixtures || excludedFixtureKeySet.size > 0) && fixtureIdentityKeys(c).some((k) => excludedFixtureKeySet.has(k))) {
       excludedUsedPoolFixtures++;
       continue;
     }

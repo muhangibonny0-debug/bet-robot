@@ -343,8 +343,8 @@ test('16.4 Master pool enforces 100-fixture cap, 1..5 competition diversity, ded
       nowMs: Date.UTC(2026, 11, 2, 9, 0, 0),
     });
     poolSizes.push(pool.fixtures.length);
-    assert.equal(pool.fixtures.length, 100, `Target ${target} must still build 100-fixture master pool`);
-    assert.equal(pool.capacity, 100);
+    assert.equal(pool.fixtures.length, 150, `Target ${target} must retain all 150 qualified diversified fixtures (up to 200 cap)`);
+    assert.equal(pool.capacity, 200);
     // Verify no competition exceeds 5 entries in master pool
     const compCounts = new Map();
     const seenIds = new Set();
@@ -356,7 +356,7 @@ test('16.4 Master pool enforces 100-fixture cap, 1..5 competition diversity, ded
     }
   }
   assert.equal(baseKeys.size, 1, 'Different odds targets must share the exact same master pool baseKey');
-  assert.deepEqual(poolSizes, [100, 100, 100, 100]);
+  assert.deepEqual(poolSizes, [150, 150, 150, 150]);
 
   // Fewer than 100 qualified fixtures -> pool contains only qualified fixtures (never padded with weak picks)
   const smallPool = poolLedger.buildMasterResearchPool({

@@ -195,8 +195,8 @@ function competitionKeyForEvent(ev) {
 function selectDiversifiedFixturesByCompetition(events, opts = {}) {
   const list = Array.isArray(events) ? events : [];
   const maxPerComp = Math.max(1, Math.min(5, Number(opts.maxPerCompetition) || 5));
-  const targetPoolCapacity = Math.max(1, Number(opts.targetPoolCapacity) || 100);
-  const maxResearchQueue = Math.max(targetPoolCapacity, Number(opts.maxResearchQueue) || 260);
+  const targetPoolCapacity = Math.max(1, Number(opts.targetPoolCapacity) || 200);
+  const maxResearchQueue = Math.max(targetPoolCapacity, Number(opts.maxResearchQueue) || 420);
 
   // Deduplicate input fixtures by unique fixture identity first
   const seenFixture = new Set();

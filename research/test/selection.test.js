@@ -1672,12 +1672,12 @@ test('book.js verifySlipText matches Double Chance 1X/X2/12 synonyms (incl. Bang
   assert.equal(wrong.ok, false);
 });
 
-test('run.js enforces MAX_FIXTURES_TO_CHECK=100, separated counters, and editable-until-locked target odds', () => {
+test('run.js enforces MAX_FIXTURES_TO_CHECK=200, separated counters, and editable-until-locked target odds', () => {
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
   const { MAX_FIXTURES_TO_CHECK, buildProgress, readPendingTargetUpdate } = require('../run');
-  assert.equal(MAX_FIXTURES_TO_CHECK, 100);
+  assert.equal(MAX_FIXTURES_TO_CHECK, 200);
 
   const tmp = path.join(os.tmpdir(), `betrobot-target-test-${Date.now()}.json`);
   fs.writeFileSync(tmp + '.target.json', JSON.stringify({ target: 15.5, updatedAt: Date.now() }));
@@ -1982,7 +1982,7 @@ test('Virtual fixture leak fix: eventsFromNet & isVirtualFixture exclude BangBet
 
 test('Intelligent early stop collects 50 usable fixtures in strict league priority order and marks remaining as not_checked_early_stop (never no_stats)', async () => {
   const { runStatsCollectionPool, tallyRejections, TARGET_USABLE_FIXTURES } = require('../run');
-  assert.equal(TARGET_USABLE_FIXTURES, 50);
+  assert.equal(TARGET_USABLE_FIXTURES, 200);
 
   // 100 league-ordered fixtures: every 5th fixture fails stats (20 failures), rest have valid stats.
   // To reach 50 usable fixtures, the pool MUST check ~62-63 fixtures (NOT stop at 50 visited!)
@@ -2492,8 +2492,8 @@ test('Part 5: Expanded 200/100 long-range pool activates ONLY for Weekend / >2-d
   const { runStatsCollectionPool, EXPANDED_MAX_FIXTURES_TO_CHECK, EXPANDED_MAX_RANKED_CANDIDATES } = require('../run');
   const { selectStrongestCandidatePool } = require('../lib/ticket');
 
-  assert.equal(EXPANDED_MAX_FIXTURES_TO_CHECK, 200);
-  assert.equal(EXPANDED_MAX_RANKED_CANDIDATES, 100);
+  assert.equal(EXPANDED_MAX_FIXTURES_TO_CHECK, 400);
+  assert.equal(EXPANDED_MAX_RANKED_CANDIDATES, 200);
 
   // Single-day ranges use 100-fixture research / 50 shortlist; multi-day (>= 2 days) use 200 / 100
   assert.equal(isExpandedDateRange(resolveDateScope({ scope: 'today' })), false);

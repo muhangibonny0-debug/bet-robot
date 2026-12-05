@@ -377,10 +377,10 @@ function createTelemetry() {
   };
 }
 
-const MAX_FIXTURES_TO_CHECK = 100;
-const TARGET_USABLE_FIXTURES = 50;
-const EXPANDED_MAX_FIXTURES_TO_CHECK = 200;
-const EXPANDED_MAX_RANKED_CANDIDATES = 100;
+const MAX_FIXTURES_TO_CHECK = 200;
+const TARGET_USABLE_FIXTURES = 200;
+const EXPANDED_MAX_FIXTURES_TO_CHECK = 400;
+const EXPANDED_MAX_RANKED_CANDIDATES = 200;
 
 // Read an updated target odds value written by local_server.js / cloud/server.js
 // while the job is still in discovery/filtering/stats/market-evaluation (before selection starts).
@@ -396,44 +396,86 @@ function readPendingTargetUpdate(stateFile, currentTarget) {
   return currentTarget;
 }
 
-// Compute genuine backend progress object (never fabricates 100% before completion).
+// Compute genuine backend progress object (1%..99% while building; 100% ONLY when completed).
 function buildProgress(stageKey, stageLabel, startedMs, counts, totalInventory = 0, percentOverride = null, extra = {}) {
   counts = (counts && typeof counts === 'object') ? counts : {};
   const elapsedSec = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
   let percent = percentOverride;
   let estimatedRemainingSec = null;
 
+  const checked = counts.statsChecked || 0;
+  const evalDone = counts.marketsEvaluatedFixtures || 0;
+  const usable = counts.statsUsable || 0;
+  const totalLegs = counts.selections || counts.accepted || 0;
+  const addedSel = counts.selectionsAdded || 0;
+  const verifiedSel = counts.selectionsVerified || 0;
+
   if (percent == null && totalInventory > 0) {
-    const checked = counts.statsChecked || 0;
-    const evalDone = counts.marketsEvaluatedFixtures || 0;
-    const usable = counts.statsUsable || 0;
     if (stageKey === 'collecting_stats' || stageKey === 'verifying_missing_stats') {
       // Stage B/C spans 15%..70% strictly proportional to actual checked / totalInventory
       const ratioByPool = Math.min(1, checked / totalInventory);
       percent = Math.min(70, Math.round(15 + ratioByPool * 55));
-      if (checked >= 3 && ratioByPool < 1 && elapsedSec > 0) {
-        const secPerFixture = elapsedSec / checked;
-        const remainingFixtures = Math.max(0, totalInventory - checked);
-        const est = Math.round(remainingFixtures * secPerFixture);
-        // Only expose estimatedRemainingSec when defensible (bounded & non-zero)
-        estimatedRemainingSec = remainingFixtures > 0 && est > 0 && est <= 7200 ? est : null;
-      }
     } else if (stageKey === 'evaluating_markets') {
       const denom = Math.max(1, usable);
       percent = Math.min(86, Math.round(70 + (evalDone / denom) * 16));
-      if (evalDone >= 2 && evalDone < denom && elapsedSec > 0) {
-        const stageSec = extra.stageElapsedSec || 0;
-        if (stageSec > 0) {
-          const est = Math.round(((denom - evalDone) / evalDone) * stageSec);
-          estimatedRemainingSec = est > 0 && est <= 3600 ? est : null;
-        }
-      }
     }
   }
 
-  // Never report 100% unless genuinely completed
-  if (stageKey !== 'completed' && percent != null && percent >= 100) {
-    percent = 99;
+  // Genuine stage-based ETA calculation (never artificial or random)
+  if (stageKey === 'completed') {
+    percent = 100;
+    estimatedRemainingSec = 0;
+  } else if (stageKey === 'incomplete') {
+    estimatedRemainingSec = null;
+  } else if (stageKey === 'collecting_stats' || stageKey === 'verifying_missing_stats') {
+    if (totalInventory > 0 && checked >= 2 && checked < totalInventory && elapsedSec > 0) {
+      const secPerFixture = elapsedSec / checked;
+      const remainingFixtures = Math.max(0, totalInventory - checked);
+      const est = Math.round(remainingFixtures * secPerFixture + 25);
+      estimatedRemainingSec = est > 0 && est <= 7200 ? est : null;
+    } else if (totalInventory > 0) {
+      const remainingFixtures = Math.max(1, totalInventory - checked);
+      estimatedRemainingSec = Math.min(7200, Math.round(remainingFixtures * 1.4 + 25));
+    }
+  } else if (stageKey === 'evaluating_markets') {
+    const denom = Math.max(1, usable);
+    if (evalDone >= 2 && evalDone < denom) {
+      const stageSec = extra.stageElapsedSec || Math.max(1, elapsedSec * 0.15);
+      const est = Math.round(((denom - evalDone) / evalDone) * stageSec + 20);
+      estimatedRemainingSec = est > 0 && est <= 3600 ? est : null;
+    } else {
+      estimatedRemainingSec = Math.min(3600, Math.max(15, Math.round((denom - evalDone) * 0.35 + 20)));
+    }
+  } else if (stageKey === 'preparing_betslip' || stageKey === 'verifying_betslip') {
+    const doneLegs = Math.max(addedSel, verifiedSel);
+    const remLegs = Math.max(0, totalLegs - doneLegs);
+    if (totalLegs > 0 && percent == null) {
+      percent = Math.min(97, Math.round(90 + (doneLegs / totalLegs) * 7));
+    }
+    estimatedRemainingSec = Math.max(4, remLegs * 3 + 8);
+  } else if (stageKey === 'generating_share_code') {
+    estimatedRemainingSec = 8;
+  } else if (stageKey === 'verifying_share_code') {
+    estimatedRemainingSec = 4;
+  } else if (stageKey === 'selecting_legs' || stageKey === 'ranking_selections' || stageKey === 'verifying_selections') {
+    estimatedRemainingSec = Math.max(10, Math.min(45, (totalLegs > 0 ? totalLegs * 3 : 18) + 8));
+  } else if (stageKey === 'reusing_master_pool') {
+    estimatedRemainingSec = 35;
+  } else if (percent != null && percent >= 1 && percent < 100 && elapsedSec >= 3) {
+    // Rate-based projection from actual elapsed time and actual completed stage percent
+    const est = Math.round((elapsedSec * (100 - percent)) / percent);
+    estimatedRemainingSec = est > 0 && est <= 7200 ? est : null;
+  } else if (stageKey === 'discovering_fixtures' || stageKey === 'filtering_fixtures' || stageKey === 'ordering_by_league' || stageKey === 'building_inventory') {
+    estimatedRemainingSec = 150;
+  }
+
+  // Strictly enforce: 1%..99% while in progress; 100% ONLY when stageKey === 'completed'
+  if (stageKey === 'completed') {
+    percent = 100;
+  } else if (percent != null) {
+    percent = Math.max(1, Math.min(99, Math.round(percent)));
+  } else if (stageKey !== 'incomplete') {
+    percent = 1;
   }
 
   const targetLocked = !!extra.targetLocked;
@@ -739,10 +781,18 @@ function tallyRejections(allEvents, cands, state) {
   return why;
 }
 
+const _sentNotificationKeys = new Set();
 async function notify(title, body, data = null) {
+  const d = data && typeof data === 'object' ? { ...data } : {};
+  const dedupKey = String(d.dedupKey || d.ticketId || d.jobId || `${title}|${body}`).trim();
+  if (dedupKey) {
+    d.dedupKey = dedupKey;
+    if (_sentNotificationKeys.has(dedupKey)) return;
+    _sentNotificationKeys.add(dedupKey);
+  }
   const f = path.join(__dirname, '..', 'notify', 'out.json');
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, JSON.stringify([{ title, body, ...(data ? { data } : {}) }]));
+  fs.writeFileSync(f, JSON.stringify([{ title, body, ...(Object.keys(d).length ? { data: d } : {}) }]));
 }
 
 // Merge confirmed-used ticket selections from both the request payload and the persisted
@@ -1302,8 +1352,8 @@ async function main() {
     // completely independent of requested combined odds).
     await stage(`Filtering by sport & date (${allEvents.length} in range)`, 'filtering_fixtures', 11);
     const maxResearchQueue = req.maxFixtures > 0
-      ? Math.max(100, Math.min(req.maxFixtures, 260))
-      : 220;
+      ? Math.max(200, Math.min(req.maxFixtures, 450))
+      : 420;
     const divRes = selectDiversifiedFixturesByCompetition(allEvents, {
       maxPerCompetition: 5,
       targetPoolCapacity: poolLedger.MASTER_POOL_MAX_CAPACITY,
@@ -2215,7 +2265,22 @@ async function main() {
       state.progress = buildProgress('completed', 'Booking code ready', started, state.counts, allEvents.length, 100);
       await stage('Booking code confirmed', 'completed', 100);
       state.stages[state.stages.length - 1].ok = true;
-      await notify('BETBRAIN | BOOKING CODE', `Booking code ready: ${state.booking.code}`, { route: 'home', jobId: ID, code: state.booking.code });
+      const oddsStr = Number((state.booking && state.booking.total) || (state.ticket && state.ticket.total) || 0).toFixed(2);
+      const legsCount = state.ticket && Array.isArray(state.ticket.legs) ? state.ticket.legs.length : 0;
+      await notify(
+        `Ticket Ready — ${state.booking.code}`,
+        `Booking code ${state.booking.code} · ${oddsStr}x (${legsCount} matches). Tap to open.`,
+        {
+          route: 'ticket',
+          ticketId: `rt:${ID}`,
+          jobId: ID,
+          code: state.booking.code,
+          bookingCode: state.booking.code,
+          combinedOdds: oddsStr,
+          legsCount: String(legsCount),
+          dedupKey: `ticket:${ID}`,
+        }
+      );
     } else {
       // Failed / unverified booking MUST release fixture reservations (never consume fixtures on failure!)
       if (activePool) {

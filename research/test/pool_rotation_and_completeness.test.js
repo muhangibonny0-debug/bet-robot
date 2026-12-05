@@ -297,9 +297,9 @@ test('Failed/cancelled ticket releases reservations and expired reservations rec
     odds: 1.50,
   }));
   const pool = poolLedger.buildRankedFixturePool({ poolIdentity: idInfo, qualifyingCandidates: cands, nowMs });
-  assert.equal(pool.shortlistCount, 100);
+  assert.equal(pool.shortlistCount, 130);
   assert.equal(pool.overflowCount, 0);
-  assert.equal(pool.fixtures.length, 100);
+  assert.equal(pool.fixtures.length, 130);
 
   // Reserve 5 fixtures for a job that fails -> release returns all 5 to available
   const keys = pool.fixtures.slice(0, 5).map((f) => f.fixtureKey);
@@ -311,14 +311,14 @@ test('Failed/cancelled ticket releases reservations and expired reservations rec
   const afterRelease = poolLedger.getAvailablePoolSlice(pool, nowMs + 2000);
   assert.equal(afterRelease.reservedCount, 0);
   assert.equal(afterRelease.usedCount, 0);
-  assert.equal(afterRelease.unusedShortlist.length, 100);
+  assert.equal(afterRelease.unusedShortlist.length, 130);
 
   // Reserve for a crashed job whose reservation expires -> auto-recovered after TTL
   const r2 = poolLedger.reserveFixturesForJob(pool, 'crashed_job', keys, nowMs + 3000, 60000);
   assert.equal(r2.ok, true);
   const afterExpiry = poolLedger.getAvailablePoolSlice(pool, nowMs + 70000);
   assert.equal(afterExpiry.reservedCount, 0);
-  assert.equal(afterExpiry.unusedShortlist.length, 100);
+  assert.equal(afterExpiry.unusedShortlist.length, 130);
 });
 
 test('Ticket integrity protections remain enforced: prohibited markets, ALL handicaps, and partial slip rejection', () => {
