@@ -602,12 +602,17 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
       note: 'Coordinator rejected unverified completion: ticket has zero legs.',
     };
   }
+  const APPROVED_FOOTBALL_IDS = new Set([
+    'corner_1x2', 'draw_no_bet', 'second_half_total', 'first_half_total',
+    'away_win_to_nil', 'home_win_to_nil', 'away_score_both_halves', 'home_score_both_halves',
+    'away_team_total', 'home_team_total', 'btts', 'total_goals',
+    'match_result_1x2_1up', 'double_chance', 'home_win_either_half', 'away_win_either_half',
+  ]);
   const TEAM_SPECIFIC_FOOTBALL_IDS = new Set([
-    'home_team_total', 'away_team_total', 'home_clean_sheet', 'away_clean_sheet',
-    'home_score_both_halves', 'away_score_both_halves', 'home_win_to_nil', 'away_win_to_nil',
-    'first_half_home_team_total', 'first_half_away_team_total',
-    'second_half_home_team_total', 'second_half_away_team_total',
-    'home_team_total_corners', 'away_team_total_corners',
+    'home_team_total', 'away_team_total',
+    'home_score_both_halves', 'away_score_both_halves',
+    'home_win_to_nil', 'away_win_to_nil',
+    'home_win_either_half', 'away_win_either_half',
   ]);
   for (const leg of legs) {
     if (!leg || typeof leg !== 'object') continue;
@@ -622,7 +627,24 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
         note: `Coordinator rejected prohibited football handicap leg: ${mkt} / ${out}`,
       };
     }
-    const mid = String(leg.approvedMarketId || '');
+    const mid = String(leg.approvedMarketId || '').trim();
+    if (mid && !APPROVED_FOOTBALL_IDS.has(mid)) {
+      return {
+        status: 'booking_failed',
+        verified: false,
+        note: `Coordinator rejected unapproved football market "${mid}" (only the strict 16 football markets are allowed).`,
+      };
+    }
+    if (mid === 'corner_1x2' || mid === 'draw_no_bet') {
+      const sideRaw = String(leg.side || leg.canonicalOutcome || '').trim().toUpperCase();
+      if (sideRaw === 'X' || sideRaw === 'DRAW' || /^(x|draw|tie)$/i.test(out.trim())) {
+        return {
+          status: 'booking_failed',
+          verified: false,
+          note: `Coordinator rejected prohibited draw outcome on ${mid}: ${mkt} / ${out}`,
+        };
+      }
+    }
     if (TEAM_SPECIFIC_FOOTBALL_IDS.has(mid)) {
       const selTeam = String(leg.selectedTeam || '').trim();
       const home = String(leg.home || '').trim();

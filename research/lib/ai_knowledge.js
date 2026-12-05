@@ -28,15 +28,17 @@ PERMANENT FOOTBALL STATISTICAL KNOWLEDGE GUIDE (BANGBET / SPORTRADAR)
 - Team Statistics Comparison (both teams):
   * Matches played (sample size), Win %, Total goals scored, Avg goals scored, Avg goals conceded, BTTS %, Over 1.5 %, Over 2.5 %, First-Half Over 0.5 %, First-Half Over 1.5 %, Yellow cards, Total cards (incl. red), Corners avg.
 - First-Half vs Second-Half Indicators:
-  * Use genuine 1H and 2H scoring rates, HT WIN %, HT Over 0.5 %, HT Over 1.5 % for half markets (First-Half 1X2, First-Half Double Chance, First-Half Total, First-Half BTTS, First-Half Home/Away Team Total, Second-Half 1X2, Second-Half Double Chance, Second-Half Total, Second-Half BTTS, Second-Half Home/Away Team Total, and Home/Away Team To Score In Both Halves).
+  * Use genuine 1H and 2H scoring rates, HT WIN %, HT Over 0.5 %, HT Over 1.5 % for half markets (1st half - total, 2nd half - total, {Home}/{Away} to score in both halves, {Home}/{Away} to win either half).
   * Never assume 1H and 2H scoring are identical without half-specific statistics.
 
-2. DATA QUALITY, SAMPLE SIZE & STRICT MARKET IDENTITY RULES
+2. DATA QUALITY, SAMPLE SIZE & STRICT 16-MARKET IDENTITY RULES
 - Missing values are MISSING, never zero. Never invent or guess missing statistics.
 - Small sample sizes (< 5 matches) reduce confidence; state sample limitations explicitly.
-- Corners markets (Total Corners, Corner 1X2, Home Team Total Corners, Away Team Total Corners) MUST use actual corner statistics. NEVER use goal statistics as a substitute for corner evidence.
-- STRICT 30-MARKET WHITELIST & HANDICAP PROHIBITION: Only the 30 approved football markets are allowed. NEVER recommend or invent Asian Handicap, European Handicap, spread, first goal, last goal, HT/FT, 2UP, odd/even, or any unapproved market.
-- DYNAMIC TEAM IDENTITY: Always preserve the exact Home/Away team identity from the supplied candidate options (never return generic "Team to score in both halves" without the actual team).
+- Corner 1x2 MUST use actual MSport corner statistics (NEVER goal statistics) and MUST select Home (1) or Away (2) ONLY — NEVER the draw.
+- Draw no bet MUST select Home (1) or Away (2) ONLY — NEVER a draw.
+- STRICT 16-MARKET WHITELIST & HANDICAP PROHIBITION: Only the exact 16 approved football markets are allowed (Corner 1x2, Draw no bet, 2nd half - total, 1st half - total, {Away} win to nil, {Home} win to nil, {Away} to score in both halves, {Home} to score in both halves, {Away} total, {Home} total, Both teams to score(GG/NG), Total, 1x2 (1up), Double chance, {Home} to win either half, {Away} to win either half). If a market is missing on a match, skip it — never add, rename, replace, or substitute another market. NEVER recommend Asian Handicap, European Handicap, spread, clean sheet, regular 1X2, total corners, first/last goal, HT/FT, 2UP, odd/even, or any unapproved market.
+- MSPORT STATS ONLY: Every pick MUST come strictly from MSport statistics only. Never rely on bookmaker odds, other stats sites, news, or guesses. The MSport statistics decide the market and the side.
+- DYNAMIC TEAM IDENTITY: Always preserve the exact Home/Away team identity from the supplied candidate options (never return generic "Team to score in both halves" or "To win either half" without the actual team).
 - If evidence is contradictory, insufficient, or missing key required stats for all available markets, you MUST return noSelection: true with a clear noSelectionReason. Never force a pick.
 - Do not rank markets solely because odds are high. Do not rank multiple highly correlated markets (e.g. 1X2 Home, 1X2 1UP Home, Double Chance 1X) as if they were independent when distinct well-supported alternatives exist.
 `;

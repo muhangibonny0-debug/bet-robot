@@ -49,8 +49,8 @@ test('1. Football-only market isolation: non-football sports never receive footb
     recommendations: [
       {
         rank: 1,
-        approvedMarketId: 'match_result_1x2',
-        marketName: '1X2',
+        approvedMarketId: 'match_result_1x2_1up',
+        marketName: '1x2 (1up)',
         outcome: '1',
         canonicalOutcome: 'H',
         odds: 1.85,
@@ -153,17 +153,14 @@ test('3. Football bookmaker verification: rejects suspended/unapproved football 
       available: true,
       status: 'complete',
       probs: { H: 0.65, X: 0.20, A: 0.15 },
-      homeAvgFor: 2.1,
-      homeAvgAgainst: 0.8,
-      awayAvgFor: 1.1,
-      awayAvgAgainst: 1.6,
+      goals: { hFor: 2.1, hAg: 0.8, aFor: 1.1, aAg: 1.6 },
       homeForm: ['W', 'W', 'W', 'D', 'W'],
       awayForm: ['L', 'D', 'L', 'W', 'L'],
       homeFormSampleSize: 5,
       awayFormSampleSize: 5,
     },
     markets: [
-      { title: '1X2', label: '1', odds: 1.55, i: 0, marketId: 'fb_m1', outcomeId: 'fb_o1' },
+      { title: '1x2 (1up)', label: '1', odds: 1.55, i: 0, marketId: 'fb_m1', outcomeId: 'fb_o1' },
       { title: 'Double Chance', label: '1X', odds: 1.18, suspended: true, i: 1, marketId: 'fb_m2', outcomeId: 'fb_o2' },
       { title: 'Unapproved Exotic Market', label: 'Yes', odds: 2.10, i: 2 },
     ],
@@ -171,7 +168,7 @@ test('3. Football bookmaker verification: rejects suspended/unapproved football 
 
   const cands = analyze.candidates(fbEv, { sports: ['football'] });
   assert.equal(cands.length, 1);
-  assert.equal(cands[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(cands[0].approvedMarketId, 'match_result_1x2_1up');
   assert.equal(cands[0].bookmakerVerified, true);
   assert.equal(cands[0].marketId, 'fb_m1');
   assert.equal(cands[0].outcomeId, 'fb_o1');

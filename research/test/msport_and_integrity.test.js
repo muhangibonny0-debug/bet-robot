@@ -162,11 +162,11 @@ test('Approved-market enforcement strictly rejects ALL handicap markets (Asian/E
   assert.equal(slipCheck.ok, false);
 
   const liveMarkets = [
-    { title: '1X2', label: 'Home', odds: 1.90, i: 0 },
+    { title: '1x2 (1up)', label: 'Home', odds: 1.90, i: 0 },
     { title: 'Total', label: 'Over 2.5', odds: 1.75, suspended: true, i: 1 },
   ];
   assert.equal(
-    approvedMarkets.validateSelectionAgainstLiveMarkets({ market: '1X2', outcome: 'Home', odds: 1.90 }, liveMarkets, ev).valid,
+    approvedMarkets.validateSelectionAgainstLiveMarkets({ market: '1x2 (1up)', outcome: 'Home', odds: 1.90 }, liveMarkets, ev).valid,
     true
   );
   assert.equal(

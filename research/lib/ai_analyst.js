@@ -657,13 +657,14 @@ function analyzeFixtureOfflineFallback(ev, deterministicCandidates = [], statsPa
   const recs = [];
   const usedGroups = new Set();
   const groupOf = (id) => {
-    if (['match_result_1x2', 'double_chance', 'match_result_1x2_1up', 'draw_no_bet', 'home_win_to_nil', 'away_win_to_nil'].includes(id)) return 'result_ft';
+    if (['double_chance', 'match_result_1x2_1up', 'draw_no_bet', 'home_win_to_nil', 'away_win_to_nil'].includes(id)) return 'result_ft';
     if (id === 'total_goals') return 'total_ft';
-    if (['home_team_total', 'away_team_total', 'home_clean_sheet', 'away_clean_sheet', 'btts'].includes(id)) return 'goals_team_ft';
-    if (['first_half_1x2', 'first_half_double_chance', 'first_half_total', 'first_half_btts', 'first_half_home_team_total', 'first_half_away_team_total'].includes(id)) return 'first_half';
-    if (['second_half_1x2', 'second_half_double_chance', 'second_half_total', 'second_half_btts', 'second_half_home_team_total', 'second_half_away_team_total'].includes(id)) return 'second_half';
-    if (['total_corners', 'corner_1x2', 'home_team_total_corners', 'away_team_total_corners'].includes(id)) return 'corners';
+    if (['home_team_total', 'away_team_total', 'btts'].includes(id)) return 'goals_team_ft';
+    if (id === 'first_half_total') return 'first_half';
+    if (id === 'second_half_total') return 'second_half';
+    if (id === 'corner_1x2') return 'corners';
     if (['home_score_both_halves', 'away_score_both_halves'].includes(id)) return 'both_halves';
+    if (['home_win_either_half', 'away_win_either_half'].includes(id)) return 'win_either_half';
     return id;
   };
 

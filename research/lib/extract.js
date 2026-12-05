@@ -435,37 +435,22 @@ function preferredMarketTabsForLeg(leg) {
     for (const g of leg.marketGroups) add(g);
   }
   const id = (leg && leg.approvedMarketId) || '';
-  if (
-    id === 'total_corners' ||
-    id === 'corner_1x2' ||
-    id === 'home_team_total_corners' ||
-    id === 'away_team_total_corners'
-  ) {
+  if (id === 'corner_1x2') {
     ['Corner', 'Corners', 'All'].forEach(add);
     return out;
   }
   if (
-    id === 'first_half_1x2' ||
-    id === 'first_half_double_chance' ||
     id === 'first_half_total' ||
-    id === 'first_half_btts' ||
-    id === 'first_half_home_team_total' ||
-    id === 'first_half_away_team_total' ||
-    id === 'second_half_1x2' ||
-    id === 'second_half_double_chance' ||
     id === 'second_half_total' ||
-    id === 'second_half_btts' ||
-    id === 'second_half_home_team_total' ||
-    id === 'second_half_away_team_total'
+    id === 'home_win_either_half' ||
+    id === 'away_win_either_half'
   ) {
-    ['Half', 'Halves', '1st Half', '2nd Half', 'Goals', 'All'].forEach(add);
+    ['Half', 'Halves', '1st Half', '2nd Half', 'Goals', 'Main', 'All'].forEach(add);
     return out;
   }
   if (
     id === 'home_team_total' ||
     id === 'away_team_total' ||
-    id === 'home_clean_sheet' ||
-    id === 'away_clean_sheet' ||
     id === 'home_score_both_halves' ||
     id === 'away_score_both_halves' ||
     id === 'home_win_to_nil' ||
@@ -475,7 +460,6 @@ function preferredMarketTabsForLeg(leg) {
     return out;
   }
   if (
-    id === 'match_result_1x2' ||
     id === 'double_chance' ||
     id === 'draw_no_bet' ||
     id === 'match_result_1x2_1up' ||

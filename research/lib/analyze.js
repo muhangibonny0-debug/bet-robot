@@ -330,7 +330,9 @@ function buildEvidenceProfile(ev) {
     }
   }
 
-  // Optional 1X2 market-implied blend ONLY if a 1X2 market happens to be displayed on BangBet
+  // STRICT MSport-stats-only rule for football:
+  // Every football pick MUST come from MSport statistics only — NEVER from bookmaker odds.
+  // Optional 1X2 market-implied blend is kept ONLY for non-football sports.
   const mk = ev.markets || [];
   const winMkts = mk.filter((m) => m.type === 'WIN');
   const H = winMkts.find((m) => m.side === 'H');
@@ -338,7 +340,7 @@ function buildEvidenceProfile(ev) {
   const A = winMkts.find((m) => m.side === 'A');
   let outcome1x2 = stat1x2;
   let marketImplied = null;
-  if (H && A && H.odds > 1 && A.odds > 1) {
+  if (sport !== 'football' && H && A && H.odds > 1 && A.odds > 1) {
     const inv = 1 / H.odds + 1 / A.odds + (X && X.odds > 1 ? 1 / X.odds : 0);
     const pm = { H: 1 / H.odds / inv, A: 1 / A.odds / inv, X: X && X.odds > 1 ? 1 / X.odds / inv : 0 };
     marketImplied = pm;
@@ -425,20 +427,11 @@ function detectTeamSide(rawText, ev) {
 }
 
 // Step 3: Dynamically interpret a displayed market's meaning.
-// Authoritatively checks the 30-market Approved Football Market Catalogue FIRST so research,
+// Authoritatively checks the 16-market Approved Football Market Catalogue FIRST so research,
 // evaluation, AI validation, and booking share one identical canonical definition with zero drift.
 function semanticFromApprovedMatch(apMatch) {
   if (!apMatch || !apMatch.approved) return null;
   switch (apMatch.approvedMarketId) {
-    case 'match_result_1x2':
-      return {
-        kind: 'win',
-        family: 'match_result_1x2',
-        approvedMarketId: 'match_result_1x2',
-        period: 'ft',
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
     case 'double_chance':
       return {
         kind: 'dc',
@@ -449,6 +442,7 @@ function semanticFromApprovedMatch(apMatch) {
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'draw_no_bet':
+      if (apMatch.side !== 'H' && apMatch.side !== 'A') return null;
       return {
         kind: 'dnb',
         family: 'draw_no_bet',
@@ -483,47 +477,28 @@ function semanticFromApprovedMatch(apMatch) {
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'btts':
-    case 'first_half_btts':
-    case 'second_half_btts':
       return {
         kind: 'btts',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: apMatch.period,
+        family: 'btts',
+        approvedMarketId: 'btts',
+        period: 'ft',
         side: apMatch.yesNo || apMatch.side,
         yesNo: apMatch.yesNo || apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'home_team_total':
     case 'away_team_total':
-    case 'first_half_home_team_total':
-    case 'first_half_away_team_total':
-    case 'second_half_home_team_total':
-    case 'second_half_away_team_total':
       return {
         kind: 'threshold',
         family: apMatch.approvedMarketId,
         approvedMarketId: apMatch.approvedMarketId,
         domain: 'goal',
-        period: apMatch.period,
+        period: 'ft',
         teamScope: apMatch.teamSide,
         teamSide: apMatch.teamSide,
         selectedTeam: apMatch.selectedTeam,
         dir: apMatch.dir,
         line: apMatch.line,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'home_clean_sheet':
-    case 'away_clean_sheet':
-      return {
-        kind: 'clean_sheet',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: 'ft',
-        teamSide: apMatch.teamSide,
-        selectedTeam: apMatch.selectedTeam,
-        side: apMatch.yesNo || apMatch.side,
-        yesNo: apMatch.yesNo || apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'home_score_both_halves':
@@ -552,39 +527,21 @@ function semanticFromApprovedMatch(apMatch) {
         yesNo: apMatch.yesNo || apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'first_half_1x2':
-    case 'second_half_1x2':
+    case 'home_win_either_half':
+    case 'away_win_either_half':
       return {
-        kind: 'win_half',
+        kind: 'win_either_half',
         family: apMatch.approvedMarketId,
         approvedMarketId: apMatch.approvedMarketId,
-        period: apMatch.period,
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'first_half_double_chance':
-    case 'second_half_double_chance':
-      return {
-        kind: 'dc_half',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: apMatch.period,
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'total_corners':
-      return {
-        kind: 'threshold',
-        family: 'total_corners',
-        approvedMarketId: 'total_corners',
-        domain: 'corner',
         period: 'ft',
-        teamScope: 'match',
-        dir: apMatch.dir,
-        line: apMatch.line,
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        side: apMatch.yesNo || apMatch.side,
+        yesNo: apMatch.yesNo || apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'corner_1x2':
+      if (apMatch.side !== 'H' && apMatch.side !== 'A') return null;
       return {
         kind: 'metric_1x2',
         family: 'corner_1x2',
@@ -592,21 +549,6 @@ function semanticFromApprovedMatch(apMatch) {
         domain: 'corner',
         period: 'ft',
         side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'home_team_total_corners':
-    case 'away_team_total_corners':
-      return {
-        kind: 'threshold',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        domain: 'corner',
-        period: 'ft',
-        teamScope: apMatch.teamSide,
-        teamSide: apMatch.teamSide,
-        selectedTeam: apMatch.selectedTeam,
-        dir: apMatch.dir,
-        line: apMatch.line,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     default:

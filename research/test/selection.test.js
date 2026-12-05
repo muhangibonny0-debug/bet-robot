@@ -215,14 +215,14 @@ test('ticket builder rejects invalid, NaN, or out-of-range odds and honors marke
 
   const ev = {
     key: 'football:arsenal:chelsea:0', sport: 'football', home: 'Arsenal', away: 'Chelsea', ts: 100, url: '',
-    stats: { available: true, homeForm: 'WWWWW', awayForm: 'LLLLL', probs: { H: 0.72, X: 0.16, A: 0.12 }, pct: [], avg: {} },
+    stats: { available: true, homeForm: 'WWWWW', awayForm: 'LLLLL', probs: { H: 0.72, X: 0.16, A: 0.12 }, goals: { hFor: 2.1, hAg: 0.7, aFor: 0.8, aAg: 1.8 }, pct: [], avg: {} },
     markets: [
-      { i: 0, title: '1X2', label: '1', odds: 1.55, type: 'WIN', side: 'H' },
-      { i: 1, title: '1X2', label: 'X', odds: 4.10, type: 'WIN', side: 'X' },
-      { i: 2, title: '1X2', label: '2', odds: 6.00, type: 'WIN', side: 'A' },
+      { i: 0, title: '1x2 (1up)', label: '1', odds: 1.55, side: 'H' },
+      { i: 1, title: '1x2 (1up)', label: 'X', odds: 4.10, side: 'X' },
+      { i: 2, title: '1x2 (1up)', label: '2', odds: 6.00, side: 'A' },
     ],
   };
-  const filteredEmpty = candidates(ev, { markets: ['corners over 9.5'] });
+  const filteredEmpty = candidates(ev, { markets: ['corner 1x2'] });
   assert.equal(filteredEmpty.length, 0);
   assert.equal(ev.rejected, 'no offered market matched requested market filter');
 });
@@ -906,7 +906,7 @@ test('Dynamic selection strictly rejects unapproved novel football markets under
   assert.equal(ev.marketDiscoveryReport.rejectedUnapprovedCount, 2);
 });
 
-test('Selection evaluates approved football markets (Home Team Total, Corner 1X2, Double Chance, Total Corners, Home Clean Sheet) while rejecting unapproved markets & handicaps', () => {
+test('Selection evaluates approved 16-market football catalog (Home Team Total, Corner 1x2, Double Chance, Home Win To Nil, Total) while rejecting unapproved markets & handicaps', () => {
   const ev = {
     key: 'football:approved-alt:1', sport: 'football', home: 'Dominant City', away: 'Low Scorers', league: 'Premier', ts: 1e12,
     stats: {
@@ -922,25 +922,27 @@ test('Selection evaluates approved football markets (Home Team Total, Corner 1X2
       pct: [],
     },
     markets: [
-      // Approved markets in the 30-market catalogue
+      // Approved markets in the strict 16-market catalogue
       { i: 0, title: 'Dominant City total', label: 'Over 1.5', odds: 1.52 },
       { i: 1, title: 'Corner 1x2', label: 'Home', odds: 1.48 },
       { i: 2, title: 'Double chance', label: 'Homeordraw', odds: 1.15 },
-      { i: 3, title: 'Total corners', label: 'over 9.5', odds: 1.52 },
-      { i: 4, title: 'Dominant City clean sheet', label: 'yes', odds: 1.85 },
-      // Unapproved markets & handicaps MUST be excluded!
+      { i: 3, title: 'Dominant City win to nil', label: 'yes', odds: 1.85 },
+      { i: 4, title: 'Total', label: 'Over 1.5', odds: 1.25 },
+      // Unapproved markets, Corner 1x2 draw, & handicaps MUST be excluded!
       { i: 5, title: 'Asian Handicap', label: 'Dominant City -0.5', odds: 1.45 },
-      { i: 6, title: 'Any team to win', label: '12', odds: 1.22 },
-      { i: 7, title: 'Halftime/Fulltime', label: '1/1', odds: 2.10 },
+      { i: 6, title: 'Corner 1x2', label: 'Draw', odds: 7.50 },
+      { i: 7, title: 'Dominant City clean sheet', label: 'yes', odds: 1.85 },
+      { i: 8, title: 'Total corners', label: 'over 9.5', odds: 1.52 },
+      { i: 9, title: 'Halftime/Fulltime', label: '1/1', odds: 2.10 },
     ],
   };
   const cands = candidates(ev, { sports: ['football'], markets: [] });
-  assert.equal(cands.length, 5, 'exactly the 5 approved markets should be evaluated');
-  assert.equal(ev.marketDiscoveryReport.rejectedUnapprovedCount, 3);
-  assert.ok(cands.every((c) => ['home_team_total', 'corner_1x2', 'double_chance', 'total_corners', 'home_clean_sheet'].includes(c.approvedMarketId)));
+  assert.equal(cands.length, 5, 'exactly the 5 approved 16-catalog markets should be evaluated');
+  assert.equal(ev.marketDiscoveryReport.rejectedUnapprovedCount, 5);
+  assert.ok(cands.every((c) => ['home_team_total', 'corner_1x2', 'double_chance', 'home_win_to_nil', 'total_goals'].includes(c.approvedMarketId)));
   const t = build(cands, { target: 0, count: 1 });
   assert.equal(t.legs.length, 1);
-  assert.ok(['home_team_total', 'corner_1x2', 'double_chance', 'total_corners', 'home_clean_sheet'].includes(t.legs[0].approvedMarketId));
+  assert.ok(['home_team_total', 'corner_1x2', 'double_chance', 'home_win_to_nil', 'total_goals'].includes(t.legs[0].approvedMarketId));
 });
 
 test('Dynamic selection rejects unsupported markets, skips matches with insufficient evidence, and never forces picks for target odds', () => {
@@ -999,10 +1001,10 @@ test('Dynamic selection uses exact displayed lines and adapts across different s
     markets: [],
   });
   assert.ok(profA.metrics.corner && Math.abs(profA.metrics.corner.totalLambda - 13.3) < 0.01);
-  const sem = interpretMarketSemantics({ title: 'Total corners', label: 'over 9.5', odds: 1.55 }, { home: 'Wing FC', away: 'Cross Utd' }, profA);
-  assert.equal(sem.kind, 'threshold');
+  const sem = interpretMarketSemantics({ title: 'Corner 1x2', label: 'Home', odds: 1.55 }, { home: 'Wing FC', away: 'Cross Utd' }, profA);
+  assert.equal(sem.kind, 'metric_1x2');
   assert.equal(sem.domain, 'corner');
-  assert.equal(sem.line, 9.5);
+  assert.equal(sem.side, 'H');
 });
 
 
@@ -1186,10 +1188,10 @@ test('Per-match internal marketDiscoveryReport accurately counts approved vs una
       pct: [],
     },
     markets: [
-      // 3 outcomes under 1 approved heading ("1X2") -> 1 heading, 1 line, 3 outcomes
-      { i: 0, title: '1X2', label: 'Home', odds: 1.40, type: 'WIN', side: 'H' },
-      { i: 1, title: '1X2', label: 'Draw', odds: 4.50, type: 'WIN', side: 'X' },
-      { i: 2, title: '1X2', label: 'Away', odds: 7.50, type: 'WIN', side: 'A' },
+      // 3 outcomes under 1 approved heading ("1x2 (1up)") -> 1 heading, 1 line, 3 outcomes
+      { i: 0, title: '1x2 (1up)', label: 'Home', odds: 1.40, side: 'H' },
+      { i: 1, title: '1x2 (1up)', label: 'Draw', odds: 4.50, side: 'X' },
+      { i: 2, title: '1x2 (1up)', label: 'Away', odds: 7.50, side: 'A' },
       // 4 outcomes under 1 approved heading ("Total"), 2 distinct lines (1.5 and 2.5)
       { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.25, type: 'OU', side: 'O', line: 1.5 },
       { i: 4, title: 'Total', label: 'Under 1.5', odds: 3.60, type: 'OU', side: 'U', line: 1.5 },
@@ -1210,10 +1212,10 @@ test('Per-match internal marketDiscoveryReport accurately counts approved vs una
   assert.equal(rpt.approvedMarketsOnly, true);
   assert.equal(rpt.outcomesCount, 11);
   assert.equal(rpt.distinctHeadingsCount, 6);
-  assert.equal(rpt.marketLinesCount, 4, '1X2 (1) + Total (2 lines) + Corner 1x2 (1) = 4 approved lines');
+  assert.equal(rpt.marketLinesCount, 4, '1x2 (1up) (1) + Total (2 lines) + Corner 1x2 (1) = 4 approved lines');
   assert.equal(rpt.excludedMissingStatsCount, 1, 'Corner 1x2 excluded for missing corner stats');
   assert.equal(rpt.rejectedUnapprovedCount, 3, 'player prop, booking points, and exotic market rejected as unapproved');
-  assert.ok(rpt.approvedMarketsOffered.includes('match_result_1x2'));
+  assert.ok(rpt.approvedMarketsOffered.includes('match_result_1x2_1up'));
   assert.ok(rpt.approvedMarketsOffered.includes('total_goals'));
   assert.ok(rpt.approvedMarketsOffered.includes('corner_1x2'));
   assert.ok(!rpt.approvedMarketsEvaluated.includes('corner_1x2'));
@@ -1756,10 +1758,15 @@ test('cloud/server.js /jobs/:id/target allows updates before selection and retur
 // =============================================================================
 const approvedMarkets = require('../lib/approved_markets');
 
-test('Approved Market Dictionary exposes ONLY the exact 30 authorized football markets with complete metadata (zero handicaps)', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 30);
-  for (const orig of ['match_result_1x2', 'double_chance', 'draw_no_bet', 'match_result_1x2_1up', 'total_goals', 'btts', 'home_team_total', 'away_team_total', 'total_corners', 'corner_1x2']) {
-    assert.ok(approvedMarkets.APPROVED_MARKET_IDS.includes(orig));
+test('Approved Market Dictionary exposes ONLY the exact 16 authorized football markets with complete metadata (zero handicaps, no Corner 1x2 / DNB draw)', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 16);
+  for (const orig of [
+    'corner_1x2', 'draw_no_bet', 'second_half_total', 'first_half_total',
+    'away_win_to_nil', 'home_win_to_nil', 'away_score_both_halves', 'home_score_both_halves',
+    'away_team_total', 'home_team_total', 'btts', 'total_goals',
+    'match_result_1x2_1up', 'double_chance', 'home_win_either_half', 'away_win_either_half',
+  ]) {
+    assert.ok(approvedMarkets.APPROVED_MARKET_IDS.includes(orig), `missing ${orig}`);
   }
   for (const id of approvedMarkets.APPROVED_MARKET_IDS) {
     const def = approvedMarkets.getApprovedMarket(id);
@@ -1770,6 +1777,11 @@ test('Approved Market Dictionary exposes ONLY the exact 30 authorized football m
     assert.ok(Array.isArray(def.relevantStats) && def.relevantStats.length > 0);
     assert.equal(typeof def.settle, 'function');
   }
+  assert.deepEqual(approvedMarkets.getApprovedMarket('corner_1x2').outcomes, ['H', 'A']);
+  assert.deepEqual(approvedMarkets.getApprovedMarket('draw_no_bet').outcomes, ['H', 'A']);
+  assert.equal(approvedMarkets.isApprovedMarketId('match_result_1x2'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('home_clean_sheet'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('total_corners'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('asian_handicap'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('asian_handicap_plus_0_5'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('match_result_1x2_2up'), false);
@@ -1777,24 +1789,24 @@ test('Approved Market Dictionary exposes ONLY the exact 30 authorized football m
 });
 
 test('Approved football market settlement rules and strict distinctions are mathematically exact', () => {
-  // 1) 1X2
-  assert.equal(approvedMarkets.settle1x2(2, 1, '1').outcome, 'win');
-  assert.equal(approvedMarkets.settle1x2(1, 1, 'X').outcome, 'win');
-  assert.equal(approvedMarkets.settle1x2(0, 2, '2').outcome, 'win');
-  assert.equal(approvedMarkets.settle1x2(1, 1, '1').outcome, 'loss');
+  // 1) Draw No Bet (Home or Away ONLY — never Draw)
+  assert.equal(approvedMarkets.settleDrawNoBet(2, 1, '1').outcome, 'win');
+  assert.equal(approvedMarkets.settleDrawNoBet(1, 1, '1').outcome, 'push');
+  assert.equal(approvedMarkets.settleDrawNoBet(0, 2, '2').outcome, 'win');
+  assert.equal(approvedMarkets.settleDrawNoBet(1, 1, 'X').outcome, 'invalid');
 
   // 2) Team Total (counts ONLY the selected team's goals, never combined match goals!)
   assert.equal(approvedMarkets.settleTeamTotal(2, 1.5, 'O').outcome, 'win');
   assert.equal(approvedMarkets.settleTeamTotal(1, 1.5, 'O').outcome, 'loss'); // even if match was 1-4 (5 total goals)
   assert.equal(approvedMarkets.settleTeamTotal(1, 1.5, 'U').outcome, 'win');
 
-  // 3) Clean Sheet & Win to Nil & Score in Both Halves
-  assert.equal(approvedMarkets.settleCleanSheet(0, 'Y').outcome, 'win');
-  assert.equal(approvedMarkets.settleCleanSheet(1, 'Y').outcome, 'loss');
+  // 3) Win to Nil & Score in Both Halves & Win Either Half
   assert.equal(approvedMarkets.settleWinToNil(2, 0, 'Y').outcome, 'win');
   assert.equal(approvedMarkets.settleWinToNil(2, 1, 'Y').outcome, 'loss');
   assert.equal(approvedMarkets.settleScoreInBothHalves(1, 1, 'Y').outcome, 'win');
   assert.equal(approvedMarkets.settleScoreInBothHalves(1, 0, 'Y').outcome, 'loss');
+  assert.equal(approvedMarkets.settleWinEitherHalf(1, 0, 0, 1, 'Y').outcome, 'win');
+  assert.equal(approvedMarkets.settleWinEitherHalf(0, 1, 1, 1, 'Y').outcome, 'loss');
 
   // 4) 1X2 (1UP): 1-goal lead at any point settles Home/Away as WIN even if later draw/loss; Draw gets NO early payout
   assert.equal(approvedMarkets.settle1x2EarlyPayout(1, 2, '1', 1, { maxHomeLead: 1, maxAwayLead: 1 }).outcome, 'win');
@@ -1817,24 +1829,26 @@ test('Approved football market settlement rules and strict distinctions are math
   assert.equal(approvedMarkets.settleDoubleChance(2, 1, '12').outcome, 'win');
   assert.equal(approvedMarkets.settleDoubleChance(1, 1, '12').outcome, 'loss');
 
-  // 7) Corner 1X2 (corners, not match goals)
+  // 7) Corner 1x2 (Home or Away ONLY — NEVER the draw!)
   assert.equal(approvedMarkets.settleCorner1x2(7, 4, 'H').outcome, 'win');
-  assert.equal(approvedMarkets.settleCorner1x2(5, 5, 'X').outcome, 'win');
+  assert.equal(approvedMarkets.settleCorner1x2(5, 5, 'X').outcome, 'invalid');
   assert.equal(approvedMarkets.settleCorner1x2(3, 8, 'A').outcome, 'win');
 });
 
 test('matchApprovedMarket handles BangBet aliases, dynamic lines, strict market separation, and rejects handicaps & unapproved markets', () => {
   const ev = { home: 'Arsenal FC', away: 'Chelsea FC' };
 
-  // Strict separation: 1X2 vs 1X2 (1UP) vs Corner 1X2; 2UP rejected
+  // Strict separation: regular 1X2 rejected; 1x2 (1up) & Corner 1x2 (H/A only) approved; 2UP rejected
   const m1x2 = approvedMarkets.matchApprovedMarket('1x2', '1', ev);
   const m1up = approvedMarkets.matchApprovedMarket('1x2 (1up)', 'Home', ev);
   const m2up = approvedMarkets.matchApprovedMarket('1X2 - 2UP', 'Arsenal FC', ev);
   const mCor = approvedMarkets.matchApprovedMarket('Corner 1x2', '1', ev);
-  assert.equal(m1x2.approvedMarketId, 'match_result_1x2');
+  const mCorX = approvedMarkets.matchApprovedMarket('Corner 1x2', 'X', ev);
+  assert.equal(m1x2.approved, false);
   assert.equal(m1up.approvedMarketId, 'match_result_1x2_1up');
   assert.equal(m2up.approved, false);
   assert.equal(mCor.approvedMarketId, 'corner_1x2');
+  assert.equal(mCorX.approved, false);
 
   // Strict separation: Total vs Home/Away Team Total (both title-named and label-named)
   const mTot = approvedMarkets.matchApprovedMarket('Total', 'Over 2.5', ev);
@@ -1859,25 +1873,29 @@ test('matchApprovedMarket handles BangBet aliases, dynamic lines, strict market 
   assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Homeoraway', ev).canonicalOutcome, '12');
   assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Arsenal FC or Draw', ev).canonicalOutcome, '1X');
 
-  // Approved BTTS, 1H 1X2, Total Corners
+  // Approved BTTS, 1H Total, 2H Total, Win Either Half
   assert.equal(approvedMarkets.matchApprovedMarket('Both teams to score(GG/NG)', 'Yes', ev).approvedMarketId, 'btts');
-  assert.equal(approvedMarkets.matchApprovedMarket('1st half - 1x2', '1', ev).approvedMarketId, 'first_half_1x2');
-  assert.equal(approvedMarkets.matchApprovedMarket('Total corners', 'Over 9.5', ev).approvedMarketId, 'total_corners');
+  assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Over 0.5', ev).approvedMarketId, 'first_half_total');
+  assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Over 0.5', ev).approvedMarketId, 'second_half_total');
+  assert.equal(approvedMarkets.matchApprovedMarket('Arsenal FC to win either half', 'Yes', ev).approvedMarketId, 'home_win_either_half');
+  assert.equal(approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'No', ev).approvedMarketId, 'away_win_either_half');
 
   // Unapproved markets & ALL handicaps MUST be rejected
+  assert.equal(approvedMarkets.matchApprovedMarket('1st half - 1x2', '1', ev).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Total corners', 'Over 9.5', ev).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Arsenal FC clean sheet', 'Yes', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Asian Handicap', 'Home -0.5', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Asian Handicap', 'Home +0.5', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Handicap', 'home 0:2', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1x2 (3up)', '1', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('To win both halves', 'Home', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('To win either half', 'Arsenal FC', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Any team to win', '12', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1x2 & Total', 'Home & Over 2.5', ev).approved, false);
 });
 
-test('1X2 (1UP), 1st Half 1X2, Home Team Total, and Corner 1X2 statistical evaluation respects probability ordering and missing stats', () => {
+test('1x2 (1up), 1st Half Total, Home Team Total, Win Either Half, and Corner 1x2 statistical evaluation respects MSport-only stats and missing stats', () => {
   const baseEv = {
-    key: 'football:30mkts:1', sport: 'football', home: 'Arsenal FC', away: 'Everton FC', league: 'Premier League', ts: 1e12,
+    key: 'football:16mkts:1', sport: 'football', home: 'Arsenal FC', away: 'Everton FC', league: 'Premier League', ts: 1e12,
     stats: {
       available: true,
       homeForm: 'WWWWW', awayForm: 'LLDWL',
@@ -1894,37 +1912,35 @@ test('1X2 (1UP), 1st Half 1X2, Home Team Total, and Corner 1X2 statistical evalu
       pct: [],
     },
     markets: [
-      { i: 0, title: '1x2', label: '1', odds: 1.50 },
-      { i: 1, title: '1x2 (1up)', label: '1', odds: 1.25 },
-      { i: 2, title: '1x2 (1up)', label: 'X', odds: 4.30 },
-      { i: 3, title: '1x2', label: 'X', odds: 4.30 },
-      { i: 4, title: '1st half - 1x2', label: '1', odds: 1.95 },
-      { i: 5, title: 'Both teams to score', label: 'Yes', odds: 1.85 },
-      { i: 6, title: 'Corner 1x2', label: 'Home', odds: 1.38 },
-      { i: 7, title: 'Arsenal FC total', label: 'Over 1.5', odds: 1.55 },
-      { i: 8, title: 'Total', label: 'Over 1.5', odds: 1.20 },
-      { i: 9, title: 'Double chance', label: '1X', odds: 1.12 },
+      { i: 0, title: '1x2 (1up)', label: '1', odds: 1.25 },
+      { i: 1, title: '1x2 (1up)', label: 'X', odds: 4.30 },
+      { i: 2, title: '1st half - total', label: 'Over 0.5', odds: 1.35 },
+      { i: 3, title: 'Both teams to score(GG/NG)', label: 'Yes', odds: 1.85 },
+      { i: 4, title: 'Corner 1x2', label: 'Home', odds: 1.38 },
+      { i: 5, title: 'Arsenal FC total', label: 'Over 1.5', odds: 1.55 },
+      { i: 6, title: 'Total', label: 'Over 1.5', odds: 1.20 },
+      { i: 7, title: 'Double chance', label: '1X', odds: 1.12 },
+      { i: 8, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.28 },
     ],
   };
   const cands = candidates(baseEv, { sports: ['football'], markets: [] });
   const findBy = (id, sideOrOut) => cands.find((c) => c.approvedMarketId === id && (c.side === sideOrOut || c.canonicalOutcome === sideOrOut));
-  const p1x2H = findBy('match_result_1x2', 'H').modelProbability;
   const p1upH = findBy('match_result_1x2_1up', 'H').modelProbability;
-  assert.ok(p1upH > p1x2H, `expected P(1UP) ${p1upH} > P(1X2) ${p1x2H}`);
+  const pWehH = findBy('home_win_either_half', 'Y').modelProbability;
+  assert.ok(p1upH > 0.70, `expected strong P(1UP) ${p1upH}`);
+  assert.ok(pWehH > 0.70, `expected strong P(Win Either Half) ${pWehH}`);
 
-  // Draw in 1X2 (1UP) must equal Draw in standard 1X2 (NO early payout trigger on Draw!)
-  assert.equal(findBy('match_result_1x2_1up', 'X').modelProbability, findBy('match_result_1x2', 'X').modelProbability);
-
-  // All 8 distinct approved markets evaluated when full evidence exists
+  // All 8 distinct approved markets evaluated when full MSport evidence exists
   assert.equal(baseEv.marketDiscoveryReport.approvedMarketsEvaluated.length, 8);
 
-  // Without 1H/2H stats or corner stats, 1st half 1X2 and Corner 1X2 MUST NOT be evaluated (no fabrication!)
+  // Without 1H/2H stats or corner stats, 1st half total, Win Either Half, and Corner 1x2 MUST NOT be evaluated (no fabrication!)
   const noHalfOrCornerEv = {
     ...baseEv,
     stats: { available: true, homeForm: 'WWWWW', awayForm: 'LLLLL', probs: { H: 0.7, X: 0.2, A: 0.1 }, goals: { hFor: 2.0, hAg: 0.8, aFor: 0.7, aAg: 1.8 }, pct: [] },
     markets: [
-      { i: 0, title: '1st half - 1x2', label: '1', odds: 1.95 },
-      { i: 1, title: 'Corner 1x2', label: 'Home', odds: 1.40 },
+      { i: 0, title: '1st half - total', label: 'Over 0.5', odds: 1.35 },
+      { i: 1, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.28 },
+      { i: 2, title: 'Corner 1x2', label: 'Home', odds: 1.40 },
     ],
   };
   const none = candidates(noHalfOrCornerEv, { sports: ['football'], markets: [] });
