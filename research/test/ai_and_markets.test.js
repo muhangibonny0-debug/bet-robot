@@ -20,14 +20,12 @@ const SAMPLE_EV = {
   ts: Date.now() + 3600000,
 };
 
-test('Phase 6: All 16 approved football markets match live BangBet labels accurately and enforce strict boundaries (zero handicaps, no Corner 1x2 / DNB draw)', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 16);
+test('Phase 6: All 14 approved football markets match live BangBet labels accurately and enforce strict boundaries (zero handicaps, zero 1H/2H Over/Under, no Corner 1x2 / DNB draw)', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
 
   const cases = [
     ['Corner 1x2', '1', 'corner_1x2', 'H'],
     ['Draw no bet', 'Arsenal FC', 'draw_no_bet', 'H'],
-    ['2nd half - total', 'Over 0.5', 'second_half_total', '2H:O:0.5'],
-    ['1st half - total', 'Over 0.5', 'first_half_total', '1H:O:0.5'],
     ['Chelsea FC win to nil', 'No', 'away_win_to_nil', 'A:N'],
     ['Arsenal FC win to nil', 'Yes', 'home_win_to_nil', 'H:Y'],
     ['Chelsea FC to score in both halves', 'No', 'away_score_both_halves', 'A:N'],
@@ -50,9 +48,13 @@ test('Phase 6: All 16 approved football markets match live BangBet labels accura
     assert.equal(res.canonicalOutcome, expCanon, `wrong canonicalOutcome for "${title} / ${label}"`);
     matchedIds.add(res.approvedMarketId);
   }
-  assert.equal(matchedIds.size, 16, 'all 16 approved market IDs must be matched');
+  assert.equal(matchedIds.size, 14, 'all 14 approved market IDs must be matched');
 
-  // Strict negative boundary checks: ALL handicaps, draws on Corner 1x2 / DNB, and dropped markets rejected
+  // Strict negative boundary checks: ALL 1H/2H Over/Under, ALL handicaps, draws on Corner 1x2 / DNB, and dropped markets rejected
+  assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Over 0.5', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Under 0.5', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Over 0.5', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Under 1.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Corner 1x2', 'X', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Corner 1x2', 'Draw', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Draw no bet', 'X', SAMPLE_EV).approved, false);
@@ -299,7 +301,7 @@ test('Phase 5, 7, 12: AI Analyst validates structured JSON, rejects fabricated m
   assert.equal(badRes.analysis.recommendations.length, 0);
 });
 
-test('Phase 12: Evaluating approved 16-market football catalog in analyze.js while rejecting ALL handicaps and unapproved markets', () => {
+test('Phase 12: Evaluating approved 14-market football catalog in analyze.js while rejecting ALL 1H/2H Over/Under, handicaps, and unapproved markets', () => {
   const ev = {
     ...SAMPLE_EV,
     stats: {
@@ -325,12 +327,14 @@ test('Phase 12: Evaluating approved 16-market football catalog in analyze.js whi
     ],
   };
   const cands = analyze.candidates(ev, { sports: ['football'], markets: [] });
-  assert.equal(cands.length, 7, 'all 7 approved 16-catalog markets evaluated; 2 Asian Handicaps + 1 Highest Scoring Half rejected');
+  assert.equal(cands.length, 5, 'all 5 approved 14-catalog markets evaluated; 1H/2H Over/Under + 2 Asian Handicaps + 1 Highest Scoring Half rejected');
   const ids = new Set(cands.map((c) => c.approvedMarketId));
   for (const id of [
-    'draw_no_bet', 'btts', 'first_half_total', 'second_half_total',
+    'draw_no_bet', 'btts',
     'home_win_either_half', 'away_score_both_halves', 'home_win_to_nil',
   ]) {
     assert.ok(ids.has(id), `expected evaluated candidate for ${id}`);
   }
+  assert.equal(ids.has('first_half_total'), false, '1st half total must never be evaluated');
+  assert.equal(ids.has('second_half_total'), false, '2nd half total must never be evaluated');
 });

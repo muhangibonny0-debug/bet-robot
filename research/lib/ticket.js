@@ -44,8 +44,6 @@ function exposureGroupForMarket(marketId) {
   if (id === 'btts') return 'btts';
   if (id === 'home_score_both_halves' || id === 'away_score_both_halves') return 'score_both_halves';
   if (id === 'home_win_either_half' || id === 'away_win_either_half') return 'win_either_half';
-  if (id === 'first_half_total') return 'first_half';
-  if (id === 'second_half_total') return 'second_half';
   if (id === 'corner_1x2') return 'corners';
   return id || 'other';
 }
@@ -155,15 +153,18 @@ function selectionUtilityScore(c, target = 0) {
   const p = Math.max(0.05, Math.min(0.98, Number(c.p) || 0.5));
   const o = Math.max(1.03, Number(c.odds) || 1.05);
   const conf = Number.isFinite(Number(c.confidenceScore)) ? Number(c.confidenceScore) : 0.7;
-  if (!(target > 1.5)) return base;
+  // Prioritize statistical reliability & market safety FIRST over chasing high odds
+  const confFactor = 0.65 + 0.35 * conf;
+  const reliabilityScore = p * confFactor;
+  // Penalize high-variance longshots (> 2.50) unless backed by very strong statistical probability
+  const riskyOddsPenalty = (o > 2.50 && p < 0.78) ? (o - 2.50) * 0.12 : 0;
+  if (!(target > 1.5)) return Math.max(0, 0.55 * base + 0.45 * reliabilityScore - riskyOddsPenalty);
 
-  // Survival probability per e (2.718x) of combined odds achieved: higher is mathematically superior!
-  const perUnitSurvival = Math.exp(Math.log(p) / Math.log(o));
-  // Mild penalty for ultra-low filler odds (< 1.12) when building multi-leg targets >= 3.0
-  // so the engine prefers strong @1.20-@2.00 picks over piling up 30+ @1.05 legs.
-  const fillerPenalty = (target >= 3.0 && o < 1.12) ? (1.12 - o) * 1.4 : 0;
-  const confFactor = 0.70 + 0.30 * conf;
-  return (0.50 * base + 0.50 * (perUnitSurvival * confFactor)) - fillerPenalty;
+  // Penalize degenerate ultra-low filler odds (< 1.12) when building multi-leg targets >= 3.0
+  // so safe, strongly supported 1.25-2.00 picks are preferred over @1.05-@1.08 filler piles,
+  // while risky high-odds picks (> 2.50) remain heavily penalized above.
+  const fillerPenalty = (target >= 3.0 && o < 1.12) ? (1.12 - o) * 2.5 : 0;
+  return Math.max(0, 0.55 * base + 0.45 * reliabilityScore - riskyOddsPenalty - fillerPenalty);
 }
 
 // Retain the strongest N qualifying candidates (Part 5: 100 strongest candidates on long ranges)

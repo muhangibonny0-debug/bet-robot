@@ -50,18 +50,16 @@ const EV_ARS_CHE = {
 // =============================================================================
 // 16.1 UNIT TESTS — ALL 16 APPROVED FOOTBALL MARKETS
 // =============================================================================
-test('16.1 Exact 16 approved football markets are defined with zero handicaps and match cleanly', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 16);
-  assert.equal(approvedMarkets.listApprovedMarkets().length, 16);
+test('16.1 Exact 14 approved football markets are defined with zero handicaps and zero 1H/2H Over/Under', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
+  assert.equal(approvedMarkets.listApprovedMarkets().length, 14);
   for (const id of approvedMarkets.APPROVED_MARKET_IDS) {
-    assert.ok(!/handicap|spread|2up|first_goal|last_goal|ht_ft|clean_sheet|total_corners/i.test(id), `Prohibited market in whitelist: ${id}`);
+    assert.ok(!/handicap|spread|2up|first_goal|last_goal|ht_ft|clean_sheet|total_corners|first_half_total|second_half_total/i.test(id), `Prohibited market in whitelist: ${id}`);
   }
 
   const samples = [
     ['Corner 1x2', 'Arsenal', 'corner_1x2', 'ft', null, ''],
     ['Draw no bet', 'Arsenal', 'draw_no_bet', 'ft', null, ''],
-    ['2nd half - total', 'Over 1.5', 'second_half_total', '2h', 1.5, ''],
-    ['1st half - total', 'Over 0.5', 'first_half_total', '1h', 0.5, ''],
     ['Chelsea win to nil', 'No', 'away_win_to_nil', 'ft', null, 'Chelsea'],
     ['Arsenal win to nil', 'Yes', 'home_win_to_nil', 'ft', null, 'Arsenal'],
     ['Chelsea to score in both halves', 'No', 'away_score_both_halves', 'ft', null, 'Chelsea'],
@@ -87,18 +85,18 @@ test('16.1 Exact 16 approved football markets are defined with zero handicaps an
     assert.equal(res.hcp, undefined, 'Football market must never carry hcp');
     matchedIds.add(res.approvedMarketId);
   }
-  assert.equal(matchedIds.size, 16, 'All 16 approved football markets must be verified');
+  assert.equal(matchedIds.size, 14, 'All 14 approved football markets must be verified');
 
-  // Evaluate all 16 through analyze.candidates with complete stats
-  const evAll16 = {
+  // Evaluate all 14 through analyze.candidates with complete stats
+  const evAll14 = {
     ...EV_ARS_CHE,
     markets: samples.map(([title, label], idx) => ({
       i: idx, title, label, odds: 1.55, marketId: `m_${idx}`, outcomeId: `o_${idx}`,
     })),
   };
-  const cands = analyze.candidates(evAll16, { sports: ['football'] });
+  const cands = analyze.candidates(evAll14, { sports: ['football'] });
   const evalIds = new Set(cands.map((c) => c.approvedMarketId));
-  assert.equal(evalIds.size, 16, 'All 16 approved football markets must evaluate when stats are complete');
+  assert.equal(evalIds.size, 14, 'All 14 approved football markets must evaluate when stats are complete');
   for (const c of cands) {
     assert.equal(c.hcp, undefined);
     assert.equal(c.handicap, undefined);

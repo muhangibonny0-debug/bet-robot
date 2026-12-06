@@ -38,6 +38,63 @@ const ESTABLISHED_TIERS = {
   ],
 };
 
+// =============================================================================
+// DETERMINISTIC COMPETITION CLASSIFIER (DOMESTIC CUP EXCLUSION)
+// =============================================================================
+// Reliably classifies football competitions using competition metadata & naming signals:
+// - domestic_cup: EXCLUDED (insufficient/inconsistent historical stats & heavy rotation)
+// - domestic_league / international_club / international_national: ALLOWED
+// - unclassified: FLAGGED & EXCLUDED (never blindly assumed to be a league)
+const INTERNATIONAL_COMPETITION_RE = /\b(uefa\s+champions\s+league|uefa\s+europa\s+league|uefa\s+(?:europa\s+)?conference\s+league|champions\s+league|europa\s+league|conference\s+league|fifa\s+world\s+cup|club\s+world\s+cup|world\s+cup\s+qualif|uefa\s+euro|euro\s+qualif|uefa\s+nations\s+league|nations\s+league|copa\s+america|copa\s+libertadores|copa\s+sudamericana|africa\s+cup\s+of\s+nations|afcon|african\s+nations|caf\s+champions|caf\s+confederation|afc\s+asian\s+cup|afc\s+champions|asian\s+cup|concacaf\s+gold\s+cup|concacaf\s+champions|gold\s+cup|olympic)\b/i;
+
+const DOMESTIC_CUP_RE = /\b(fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|community\s+shield|efl\s+trophy|papa\s+john'?s\s+trophy|bristol\s+street\s+motors\s+trophy|fa\s+trophy|fa\s+vase|scottish\s+cup|scottish\s+league\s+cup|scottish\s+challenge\s+cup|welsh\s+cup|irish\s+cup|fai\s+cup|copa\s+del\s+rey|supercopa|coppa\s+italia|supercoppa|dfb[\s-]*pokal|dfl[\s-]*supercup|coupe\s+de\s+france|coupe\s+de\s+la\s+ligue|troph[eé]e\s+des\s+champions|knvb\s+beker|beker\s+van\s+belgi[eë]?|belgian\s+cup|croky\s+cup|ta[cç]a\s+de\s+portugal|ta[cç]a\s+da\s+liga|allianz\s+cup|copa\s+argentina|copa\s+do\s+brasil|copa\s+chile|copa\s+colombia|copa\s+mx|us\s+open\s+cup|canadian\s+championship|emperor'?s\s+cup|j\.?\s*league\s+cup|levain\s+cup|korea\s+cup|chinese\s+fa\s+cup|australia\s+cup|king'?s\s+cup|crown\s+prince\s+cup|president'?s\s+cup|t[uü]rkiye\s+kupas[iı]?|turkish\s+cup|greek\s+cup|swiss\s+cup|schweizer\s+cup|[oö]fb\s+cup|svenska\s+cupen|nm\s+cupen|dbu\s+pokalen|oddset\s+pokalen|puchar\s+polski|mol\s+cup|magyar\s+kupa|cupa\s+rom[aâ]niei|bulgarian\s+cup|hrvatski\s+kup|croatian\s+cup|kup\s+srbije|serbian\s+cup|russian\s+cup|ukrainian\s+cup|suomen\s+cup|cypriot\s+cup|state\s+cup|egypt\s+cup|nedbank\s+cup|mtn\s*8|carling\s+knockout|uganda\s+cup|fkf\s+cup|super\s*cup|pokal|beker|cupen|pokalen|puchar|kupa|ta[cç]a|coupe|trophy|shield|knockout)\b|\b(cup|copa|coppa|kup)\b/i;
+
+const DOMESTIC_LEAGUE_RE = /\b(premier\s+league|la\s*liga|laliga|bundesliga|serie\s+[abcd]|ligue\s+[123]|championship|league\s+one|league\s+two|national\s+league|eredivisie|eerste\s+divisie|tweede\s+divisie|primeira\s+liga|liga\s+portugal|s[uü]per\s+lig|super\s+lig|scottish\s+premiership|premiership|pro\s+league|jupiler|super\s+league|superliga|allsvenskan|superettan|eliteserien|ekstraklasa|brasileir[aã]o|liga\s+profesional|liga\s+mx|mls|major\s+league\s+soccer|a[\s-]*league|j[123]\s*league|k\s*league|saudi\s+pro|hnl|veikkausliiga|regionalliga|oberliga|campeonato|primera\s+divisi[oó]n|segunda\s+divisi[oó]n|tercera\s+divisi[oó]n|primera|segunda|divisi[oó]n|division\s*\d*|liga\s*\d*|league|premi[eè]re|botola|npfl|psl|kpl|upl|fortuna\s+liga|nemzeti|prva\s+liga|druga\s+liga|meistriliiga|virsliga|a\s+lyga|erovnuli|1\.\s*liga|2\.\s*liga|3\.\s*liga|first\s+division|second\s+division|third\s+division)\b/i;
+
+function classifyCompetition(ev) {
+  const comp = parseCompetitionIdentity(ev || {});
+  const text = `${comp.country} ${comp.league}`.trim();
+  const leagueOnly = `${comp.league || ''}`.trim();
+  if (!text) {
+    return { type: 'unclassified', allowed: false, reason: 'unclassified_competition_excluded', competitionName: '' };
+  }
+  // 1. Recognized major international club/national tournaments (allowed)
+  if (INTERNATIONAL_COMPETITION_RE.test(text)) {
+    const isClub = /\b(champions\s+league|europa\s+league|conference\s+league|club\s+world\s+cup|copa\s+libertadores|copa\s+sudamericana|caf\s+champions|caf\s+confederation|afc\s+champions|concacaf\s+champions)\b/i.test(text);
+    return {
+      type: isClub ? 'international_club' : 'international_national',
+      allowed: true,
+      reason: '',
+      competitionName: comp.fullName,
+    };
+  }
+  // 2. Domestic knockout cup competitions across all countries (STRICTLY EXCLUDED)
+  if (DOMESTIC_CUP_RE.test(leagueOnly || text)) {
+    return {
+      type: 'domestic_cup',
+      allowed: false,
+      reason: `domestic_cup_excluded:${comp.fullName || text}`,
+      competitionName: comp.fullName,
+    };
+  }
+  // 3. Recognized domestic league competitions (ALLOWED)
+  if (DOMESTIC_LEAGUE_RE.test(text)) {
+    return {
+      type: 'domestic_league',
+      allowed: true,
+      reason: '',
+      competitionName: comp.fullName,
+    };
+  }
+  // 4. Cannot be reliably classified -> flag for exclusion rather than assuming it is a league
+  return {
+    type: 'unclassified',
+    allowed: false,
+    reason: `unclassified_competition_excluded:${comp.fullName || text}`,
+    competitionName: comp.fullName,
+  };
+}
+
 function parseCompetitionIdentity(ev) {
   const rawLeague = String((ev && ev.league) || '').trim();
   const rawCountry = String((ev && ev.country) || '').trim();
@@ -199,10 +256,28 @@ function selectDiversifiedFixturesByCompetition(events, opts = {}) {
   const maxResearchQueue = Math.max(targetPoolCapacity, Number(opts.maxResearchQueue) || 420);
 
   // Deduplicate input fixtures by unique fixture identity first
+  // and exclude domestic cups / unclassifiable football competitions before market selection.
+  const excludeDomesticCups = opts.excludeDomesticCups !== false;
+  const excludeUnclassified = opts.excludeUnclassified === true;
+  let excludedDomesticCups = 0;
+  let excludedUnclassified = 0;
   const seenFixture = new Set();
   const uniqueEvents = [];
   for (const ev of list) {
     if (!ev || typeof ev !== 'object') continue;
+    const sp = String(ev.sport || 'football').toLowerCase();
+    if (sp === 'football' && excludeDomesticCups) {
+      const cc = classifyCompetition(ev);
+      ev.competitionClass = cc;
+      if (cc.type === 'domestic_cup') {
+        excludedDomesticCups++;
+        continue;
+      }
+      if (excludeUnclassified && !cc.allowed) {
+        excludedUnclassified++;
+        continue;
+      }
+    }
     const fid = Number(ev.matchId || ev.fixtureId || 0);
     const fk = fid > 0
       ? `id:${fid}`
@@ -287,6 +362,8 @@ function selectDiversifiedFixturesByCompetition(events, opts = {}) {
     selected,
     overflow,
     totalDiscoveredUnique: uniqueEvents.length,
+    excludedDomesticCups,
+    excludedUnclassified,
     competitionsTotal: rankedCompetitions.length,
     competitionsSelected: competitionSummary.filter((c) => c.selectedCount > 0).length,
     maxPerCompetition: maxPerComp,
@@ -297,6 +374,7 @@ function selectDiversifiedFixturesByCompetition(events, opts = {}) {
 
 module.exports = {
   parseCompetitionIdentity,
+  classifyCompetition,
   computeLeaguePriority,
   orderFixturesByLeaguePriority,
   competitionKeyForEvent,

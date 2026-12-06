@@ -29,20 +29,18 @@ const mkLib = require('./market_knowledge');
 const APPROVED_MARKET_IDS = Object.freeze([
   'corner_1x2',              // 1. Corner 1x2 (Home or Away only — NEVER draw)
   'draw_no_bet',             // 2. Draw no bet (Home or Away only — NEVER draw)
-  'second_half_total',       // 3. 2nd half - total
-  'first_half_total',        // 4. 1st half - total
-  'away_win_to_nil',         // 5. {Away} win to nil
-  'home_win_to_nil',         // 6. {Home} win to nil
-  'away_score_both_halves',  // 7. {Away} to score in both halves
-  'home_score_both_halves',  // 8. {Home} to score in both halves
-  'away_team_total',         // 9. {Away} total
-  'home_team_total',         // 10. {Home} total
-  'btts',                    // 11. Both teams to score(GG/NG)
-  'total_goals',             // 12. Total
-  'match_result_1x2_1up',    // 13. 1x2 (1up)
-  'double_chance',           // 14. Double chance
-  'home_win_either_half',    // 15. {Home} to win either half
-  'away_win_either_half',    // 16. {Away} to win either half
+  'away_win_to_nil',         // 3. {Away} win to nil
+  'home_win_to_nil',         // 4. {Home} win to nil
+  'away_score_both_halves',  // 5. {Away} to score in both halves
+  'home_score_both_halves',  // 6. {Home} to score in both halves
+  'away_team_total',         // 7. {Away} total
+  'home_team_total',         // 8. {Home} total
+  'btts',                    // 9. Both teams to score(GG/NG)
+  'total_goals',             // 10. Total (Full-match ONLY — 1H/2H Over/Under prohibited)
+  'match_result_1x2_1up',    // 11. 1x2 (1up)
+  'double_chance',           // 12. Double chance
+  'home_win_either_half',    // 13. {Home} to win either half
+  'away_win_either_half',    // 14. {Away} to win either half
 ]);
 
 // -----------------------------------------------------------------------------
@@ -203,43 +201,7 @@ const APPROVED_MARKETS = Object.freeze({
     settlementRules: 'Match winner with no draw: Home (1) or Away (2) ONLY. A draw returns the stake.',
     settle: settleDrawNoBet,
   },
-  // 3. 2nd half - total
-  second_half_total: {
-    id: 'second_half_total',
-    index: 3,
-    name: '2nd half - total',
-    shortName: '2nd half - total',
-    sport: 'football',
-    marketFamily: 'second_half',
-    period: '2h',
-    teamSpecific: false,
-    hasLine: true,
-    aliases: ['2nd half - total', '2nd half total', 'second half total', 'second-half total', '2nd half goals', 'second half goals', '2nd half over/under', '2h total'],
-    outcomes: ['O', 'U'],
-    requiredParams: ['line', 'dir'],
-    relevantStats: ['second_half_goals_scored_conceded', 'second_half_scoring_splits'],
-    settlementRules: 'Goals in the second half only Over/Under against the exact numeric line.',
-    settle: settleTotal,
-  },
-  // 4. 1st half - total
-  first_half_total: {
-    id: 'first_half_total',
-    index: 4,
-    name: '1st half - total',
-    shortName: '1st half - total',
-    sport: 'football',
-    marketFamily: 'first_half',
-    period: '1h',
-    teamSpecific: false,
-    hasLine: true,
-    aliases: ['1st half - total', '1st half total', 'first half total', 'first-half total', '1st half goals', 'first half goals', '1st half over/under', 'ht total'],
-    outcomes: ['O', 'U'],
-    requiredParams: ['line', 'dir'],
-    relevantStats: ['first_half_goals_scored_conceded', 'ht_over_0_5_pct', 'ht_over_1_5_pct'],
-    settlementRules: 'Goals in the first half only Over/Under against the exact numeric line.',
-    settle: settleTotal,
-  },
-  // 5. {Away} win to nil
+  // 3. {Away} win to nil
   away_win_to_nil: {
     id: 'away_win_to_nil',
     index: 5,
@@ -1088,21 +1050,21 @@ function matchApprovedMarket(title, label, ev = {}) {
       };
     }
 
-    // Match-wide Goals Total (FT, 1H, 2H)
+    // Match-wide Goals Total — FULL-MATCH ONLY (ALL 1st-half & 2nd-half Over/Under markets are strictly prohibited)
+    if (period === '1h' || period === '2h') {
+      return { approved: false, reason: 'prohibited_half_time_over_under_market', rawTitle, rawLabel };
+    }
     const tWithoutLine = tCore.replace(/\b\d+(?:\s+\d+)?\b/g, ' ').replace(/\s+/g, ' ').trim();
     if (/^(total|total goals|goals total|match goals|over under|goals over under|goals)$/.test(tWithoutLine)) {
-      const id = period === '1h'
-        ? 'first_half_total'
-        : (period === '2h' ? 'second_half_total' : 'total_goals');
       return {
         approved: true,
-        approvedMarketId: id,
-        marketName: APPROVED_MARKETS[id].name,
-        period,
+        approvedMarketId: 'total_goals',
+        marketName: APPROVED_MARKETS.total_goals.name,
+        period: 'ft',
         dir: ou.dir,
         side: ou.dir,
         line: ou.line,
-        canonicalOutcome: `${prefix}${ou.dir}:${ou.line}`,
+        canonicalOutcome: `${ou.dir}:${ou.line}`,
       };
     }
     return { approved: false, reason: 'unapproved_total_market', rawTitle, rawLabel };

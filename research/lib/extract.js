@@ -440,8 +440,6 @@ function preferredMarketTabsForLeg(leg) {
     return out;
   }
   if (
-    id === 'first_half_total' ||
-    id === 'second_half_total' ||
     id === 'home_win_either_half' ||
     id === 'away_win_either_half'
   ) {

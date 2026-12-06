@@ -235,26 +235,26 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
       },
       {
         cycleNum: 3,
-        name: 'Cycle 3: First-Half Approved Markets (Target 50)',
+        name: 'Cycle 3: Team Goals & Win Either Half Markets (Target 50)',
         target: 50,
         fixtureCount: 50,
         marketBuilder: ({ home, fid, idx }) => {
           const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: '1st half - double chance', label: '1X', odds: 1.32, marketId: `m16_${fid}`, outcomeId: `o16_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: '1st half - total', label: 'Over 0.5', odds: 1.38, marketId: `m17_${fid}`, outcomeId: `o17_${fid}` }];
-          return [{ i: 0, title: `1st half - ${home} total`, label: 'Over 0.5', odds: 1.46, marketId: `m19_${fid}`, outcomeId: `o19_${fid}` }];
+          if (pick === 0) return [{ i: 0, title: `${home} to win either half`, label: 'Yes', odds: 1.32, marketId: `m16_${fid}`, outcomeId: `o16_${fid}` }];
+          if (pick === 1) return [{ i: 0, title: `${home} total`, label: 'Over 0.5', odds: 1.38, marketId: `m17_${fid}`, outcomeId: `o17_${fid}` }];
+          return [{ i: 0, title: 'Draw no bet', label: home, odds: 1.46, marketId: `m19_${fid}`, outcomeId: `o19_${fid}` }];
         },
       },
       {
         cycleNum: 4,
-        name: 'Cycle 4: Second-Half Approved Markets (Target 50)',
+        name: 'Cycle 4: Win To Nil & Both Halves Markets (Target 50)',
         target: 50,
         fixtureCount: 50,
-        marketBuilder: ({ home, fid, idx }) => {
+        marketBuilder: ({ home, away, fid, idx }) => {
           const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: '2nd half - double chance', label: '1X', odds: 1.30, marketId: `m22_${fid}`, outcomeId: `o22_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: '2nd half - total', label: 'Over 0.5', odds: 1.36, marketId: `m23_${fid}`, outcomeId: `o23_${fid}` }];
-          return [{ i: 0, title: `2nd half - ${home} total`, label: 'Over 0.5', odds: 1.42, marketId: `m25_${fid}`, outcomeId: `o25_${fid}` }];
+          if (pick === 0) return [{ i: 0, title: `${away} to score in both halves`, label: 'No', odds: 1.30, marketId: `m22_${fid}`, outcomeId: `o22_${fid}` }];
+          if (pick === 1) return [{ i: 0, title: `${home} win to nil`, label: 'Yes', odds: 1.42, marketId: `m23_${fid}`, outcomeId: `o23_${fid}` }];
+          return [{ i: 0, title: 'Double chance', label: '1X', odds: 1.36, marketId: `m25_${fid}`, outcomeId: `o25_${fid}` }];
         },
       },
       {

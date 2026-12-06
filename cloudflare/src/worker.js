@@ -603,11 +603,12 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
     };
   }
   const APPROVED_FOOTBALL_IDS = new Set([
-    'corner_1x2', 'draw_no_bet', 'second_half_total', 'first_half_total',
+    'corner_1x2', 'draw_no_bet',
     'away_win_to_nil', 'home_win_to_nil', 'away_score_both_halves', 'home_score_both_halves',
     'away_team_total', 'home_team_total', 'btts', 'total_goals',
     'match_result_1x2_1up', 'double_chance', 'home_win_either_half', 'away_win_either_half',
   ]);
+  const DOMESTIC_CUP_RE = /\b(fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|community\s+shield|efl\s+trophy|fa\s+trophy|fa\s+vase|scottish\s+cup|welsh\s+cup|irish\s+cup|fai\s+cup|copa\s+del\s+rey|coppa\s+italia|dfb[\s-]*pokal|coupe\s+de\s+france|coupe\s+de\s+la\s+ligue|knvb\s+beker|beker\s+van\s+belgi|belgian\s+cup|croky\s+cup|ta[cç]a\s+de\s+portugal|ta[cç]a\s+da\s+liga|copa\s+argentina|copa\s+do\s+brasil|us\s+open\s+cup|emperor'?s\s+cup|korea\s+cup|t[uü]rkiye\s+kupas|turkish\s+cup|greek\s+cup|swiss\s+cup|[oö]fb\s+cup|svenska\s+cupen|nm\s+cupen|dbu\s+pokalen|puchar\s+polski|mol\s+cup|magyar\s+kupa|cupa\s+rom|hrvatski\s+kup|kup\s+srbije|russian\s+cup|ukrainian\s+cup|egypt\s+cup|nedbank\s+cup|uganda\s+cup|super\s*cup|supercopa|supercoppa|pokal|beker|cupen|pokalen|puchar|kupa|trophy|shield)\b/i;
   const TEAM_SPECIFIC_FOOTBALL_IDS = new Set([
     'home_team_total', 'away_team_total',
     'home_score_both_halves', 'away_score_both_halves',
@@ -632,7 +633,15 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
       return {
         status: 'booking_failed',
         verified: false,
-        note: `Coordinator rejected unapproved football market "${mid}" (only the strict 16 football markets are allowed).`,
+        note: `Coordinator rejected unapproved football market "${mid}" (only the strict 14 football markets are allowed; 1H/2H Over/Under prohibited).`,
+      };
+    }
+    const legComp = String(leg.competition || leg.league || '').trim();
+    if (legComp && DOMESTIC_CUP_RE.test(legComp) && !/\b(world\s+cup|africa\s+cup|afcon|asian\s+cup|gold\s+cup|copa\s+america|copa\s+libertadores|copa\s+sudamericana)\b/i.test(legComp)) {
+      return {
+        status: 'booking_failed',
+        verified: false,
+        note: `Coordinator rejected domestic cup competition leg: ${legComp}`,
       };
     }
     if (mid === 'corner_1x2' || mid === 'draw_no_bet') {
@@ -1424,6 +1433,36 @@ export async function handleRequest(request, env, ctx, deps = {}) {
     job.updated = nowMs;
     await writeJsonKv(kv, `job:${id}`, job);
     return json({ ok: true, id, target, targetLocked: false });
+  }
+
+  // DELETE /jobs/:id or POST /jobs/:id/delete — permanently remove a stale/unwanted research job
+  // from KV and meta:recent_jobs without touching saved tickets or other jobs.
+  const mDeleteJob = /^\/jobs\/([a-zA-Z0-9_-]+)(?:\/delete)?$/.exec(pathname);
+  if (mDeleteJob && (request.method === 'DELETE' || (request.method === 'POST' && pathname.endsWith('/delete')))) {
+    const id = sanitizeId(mDeleteJob[1]);
+    if (!id) return json({ ok: false, error: 'Invalid job ID.' }, 400);
+    const job = await readJsonKv(kv, `job:${id}`);
+    if (job && job.poolId) {
+      const pool = await readJsonKv(kv, `pool:${job.poolId}`);
+      if (pool) {
+        releasePoolJobReservation(pool, id, nowMs);
+        await writeJsonKv(kv, `pool:${job.poolId}`, pool, POOL_TTL_SECONDS);
+      }
+    }
+    await kv.delete(`job:${id}`);
+    const active = await readJsonKv(kv, ACTIVE_KEY);
+    if (active && (active.id === id || active.jobId === id)) {
+      await kv.delete(ACTIVE_KEY);
+    }
+    const recent = (await readJsonKv(kv, RECENT_JOBS_KEY)) || [];
+    if (Array.isArray(recent)) {
+      const filtered = recent.filter((item) => {
+        const itemId = typeof item === 'string' ? item : (item && (item.id || item.jobId));
+        return itemId !== id;
+      });
+      await writeJsonKv(kv, RECENT_JOBS_KEY, filtered);
+    }
+    return json({ ok: true, deleted: true, id, jobId: id });
   }
 
   // POST /jobs/:id/cancel

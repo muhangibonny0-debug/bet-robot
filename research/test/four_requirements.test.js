@@ -245,3 +245,180 @@ test('Req 4: Accurate ticket-building progress (1%-99% while building, genuine E
   assert.equal(pDone.percent, 100);
   assert.equal(pDone.estimatedRemainingSec, 0);
 });
+
+test('Req 6: Strict 14-market football allowlist completely rejects ALL 1H/2H Over/Under variations', () => {
+  const approvedMarkets = require('../lib/approved_markets');
+  const analyze = require('../lib/analyze');
+
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
+  assert.equal(approvedMarkets.isApprovedMarketId('first_half_total'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('second_half_total'), false);
+
+  const ev = { home: 'Arsenal FC', away: 'Chelsea FC', league: 'England - Premier League', sport: 'football' };
+  const prohibited = [
+    ['1st half - total', 'Over 0.5'],
+    ['1st half - total', 'Under 0.5'],
+    ['1st half - total', 'Over 1.5'],
+    ['1st half - total', 'Under 1.5'],
+    ['First half - total', 'Under 0.5'],
+    ['1H Total', 'Over 0.5'],
+    ['2nd half - total', 'Over 0.5'],
+    ['2nd half - total', 'Under 0.5'],
+    ['2nd half - total', 'Over 1.5'],
+    ['Second half - total', 'Under 1.5'],
+    ['2H Total', 'Over 1.5'],
+  ];
+  for (const [title, label] of prohibited) {
+    const res = approvedMarkets.matchApprovedMarket(title, label, ev);
+    assert.equal(res.approved, false, `Must reject prohibited half-time total: "${title}" / "${label}"`);
+  }
+
+  // Full-time Total Over/Under remains approved
+  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Over 2.5', ev).approved, true);
+  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Under 3.5', ev).approved, true);
+
+  // Even when full 1H/2H stats are supplied, analyze.candidates MUST reject all 1H/2H totals
+  const fullEv = {
+    ...ev,
+    stats: {
+      available: true,
+      homeForm: 'WWWWW',
+      awayForm: 'LLLLL',
+      probs: { H: 0.72, X: 0.16, A: 0.12 },
+      goals: { hFor: 2.4, hAg: 0.5, aFor: 0.5, aAg: 2.1, p1HFor: 1.1, p1HAg: 0.2, p1AFor: 0.2, p1AAg: 0.9, p2HFor: 1.3, p2HAg: 0.3, p2AFor: 0.3, p2AAg: 1.2 },
+      pct: [],
+    },
+    markets: [
+      { i: 0, title: '1st half - total', label: 'Under 0.5', odds: 2.50 },
+      { i: 1, title: '1st half - total', label: 'Over 0.5', odds: 1.32 },
+      { i: 2, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
+      { i: 3, title: '2nd half - total', label: 'Under 1.5', odds: 1.80 },
+      { i: 4, title: 'Total', label: 'Over 1.5', odds: 1.24 },
+    ],
+  };
+  const cands = analyze.candidates(fullEv, { sports: ['football'] });
+  assert.equal(cands.length, 1);
+  assert.equal(cands[0].approvedMarketId, 'total_goals');
+});
+
+test('Req 7: Domestic cup competitions excluded globally while preserving domestic leagues and international tournaments; unclassified flagged & excluded', () => {
+  const { classifyCompetition, selectDiversifiedFixturesByCompetition } = require('../lib/league_priority');
+
+  const domesticCups = [
+    'England - FA Cup',
+    'England - EFL Cup',
+    'England - Carabao Cup',
+    'Belgium - Belgian Cup',
+    'Belgium - Beker van België',
+    'Belgium - Croky Cup',
+    'Spain - Copa del Rey',
+    'Italy - Coppa Italia',
+    'Germany - DFB-Pokal',
+    'France - Coupe de France',
+    'Portugal - Taça de Portugal',
+    'Netherlands - KNVB Beker',
+    'Brazil - Copa do Brasil',
+    'Scotland - Scottish Cup',
+    'Turkey - Turkiye Kupasi',
+  ];
+  for (const league of domesticCups) {
+    const c = classifyCompetition({ league, sport: 'football' });
+    assert.equal(c.type, 'domestic_cup', `Expected domestic_cup for "${league}", got ${JSON.stringify(c)}`);
+    assert.equal(c.allowed, false, `Must exclude domestic cup "${league}"`);
+  }
+
+  const allowedLeagues = [
+    'England - Premier League',
+    'England - Championship',
+    'Spain - LaLiga',
+    'Germany - Bundesliga',
+    'Italy - Serie A',
+    'France - Ligue 1',
+    'Belgium - First Division A',
+    'Netherlands - Eredivisie',
+    'UEFA Champions League',
+    'UEFA Europa League',
+  ];
+  for (const league of allowedLeagues) {
+    const c = classifyCompetition({ league, sport: 'football' });
+    assert.equal(c.allowed, true, `Expected allowed league for "${league}", got ${JSON.stringify(c)}`);
+  }
+
+  // Unclassifiable competition must be flagged & excluded rather than assumed to be a league
+  const unknown = classifyCompetition({ league: 'Mystery Invitational Showcase', sport: 'football' });
+  assert.equal(unknown.type, 'unclassified');
+  assert.equal(unknown.allowed, false);
+
+  // Stage B competition filter excludes domestic cups + unclassified and keeps leagues
+  const fixtures = [
+    { key: 'f:1', sport: 'football', home: 'Plymouth', away: 'Barnet', league: 'England - FA Cup', ts: 1e12 },
+    { key: 'f:2', sport: 'football', home: 'Club Brugge', away: 'Anderlecht', league: 'Belgium - Beker van België', ts: 1e12 + 1000 },
+    { key: 'f:3', sport: 'football', home: 'Unknown A', away: 'Unknown B', league: 'Mystery Invitational Showcase', ts: 1e12 + 2000 },
+    { key: 'f:4', sport: 'football', home: 'Arsenal', away: 'Chelsea', league: 'England - Premier League', ts: 1e12 + 3000 },
+    { key: 'f:5', sport: 'football', home: 'Real Madrid', away: 'Sevilla', league: 'Spain - LaLiga', ts: 1e12 + 4000 },
+  ];
+  const sel = selectDiversifiedFixturesByCompetition(fixtures, {
+    maxQueue: 50,
+    excludeDomesticCups: true,
+    excludeUnclassified: true,
+  });
+  assert.equal(sel.selected.length, 2);
+  assert.equal(sel.excludedDomesticCups, 2);
+  assert.equal(sel.excludedUnclassified, 1);
+  assert.deepEqual(sel.selected.map((x) => x.home).sort(), ['Arsenal', 'Real Madrid']);
+});
+
+test('Req 8: Safe match & market selection rejects Plymouth vs Barnet FA Cup 1H Under 0.5 @ 4.30 and rejects risky high-odds / low-prob picks', () => {
+  const analyze = require('../lib/analyze');
+
+  // Exact real-world failure case reported by user: Plymouth vs Barnet, FA Cup, 1st half - total Under 0.5 @ 4.30
+  const plymouthBarnet = {
+    key: 'football:plymouth_barnet',
+    sport: 'football',
+    home: 'Plymouth Argyle',
+    away: 'Barnet',
+    league: 'England - FA Cup',
+    stats: {
+      available: true,
+      homeForm: 'WDLWL',
+      awayForm: 'LWWDL',
+      probs: { H: 0.55, X: 0.25, A: 0.20 },
+      goals: { hFor: 1.5, hAg: 1.1, aFor: 1.2, aAg: 1.3, p1HFor: 0.7, p1HAg: 0.5, p1AFor: 0.5, p1AAg: 0.6 },
+      pct: [],
+    },
+    markets: [
+      { i: 0, title: '1st half - total', label: 'Under 0.5', odds: 4.30 },
+      { i: 1, title: 'Double chance', label: '1X', odds: 1.25 },
+    ],
+  };
+  const cupCands = analyze.candidates(plymouthBarnet, { sports: ['football'] });
+  assert.equal(cupCands.length, 0, 'FA Cup match must be rejected completely');
+  assert.match(String(plymouthBarnet.rejected || ''), /excluded_domestic_cup/);
+
+  // Even in a valid Premier League match, unsafe high odds (> 4.00) or low probability (< 0.62) must be rejected
+  const leagueRisky = {
+    key: 'football:risky_league',
+    sport: 'football',
+    home: 'Arsenal FC',
+    away: 'Chelsea FC',
+    league: 'England - Premier League',
+    stats: {
+      available: true,
+      homeForm: 'WWWWW',
+      awayForm: 'LLLLL',
+      probs: { H: 0.72, X: 0.16, A: 0.12 },
+      goals: { hFor: 2.3, hAg: 0.6, aFor: 0.7, aAg: 1.9 },
+      pct: [],
+    },
+    markets: [
+      { i: 0, title: 'Arsenal FC win to nil', label: 'Yes', odds: 4.50 }, // unsafe odds > 4.00 -> rejected
+      { i: 1, title: 'Both teams to score(GG/NG)', label: 'Yes', odds: 2.10 }, // low prob < 0.62 -> rejected
+      { i: 2, title: 'Double chance', label: '1X', odds: 1.18 }, // safe & strongly supported -> accepted
+    ],
+  };
+  const safeCands = analyze.candidates(leagueRisky, { sports: ['football'] });
+  const qualifying = safeCands.filter((c) => c.p >= 0.62);
+  assert.ok(safeCands.every((c) => c.odds <= 4.0), 'No football candidate may exceed MAX_SAFE_FOOTBALL_ODDS (4.0)');
+  assert.ok(qualifying.every((c) => c.p >= 0.62), 'Qualifying football candidates must meet probability >= 0.62');
+  assert.ok(qualifying.some((c) => c.approvedMarketId === 'double_chance'), 'Safe Double Chance 1X must still qualify');
+});

@@ -8,14 +8,17 @@ const { matchesMarketFilter } = require('./markets');
 const mkLib = require('./market_knowledge');
 const approvedMarkets = require('./approved_markets');
 const sportMarkets = require('./sport_markets');
+const { classifyCompetition } = require('./league_priority');
 
-const HIGH_ODDS_THRESHOLD = 5.0;
+const HIGH_ODDS_THRESHOLD = 3.0;
+const MAX_SAFE_FOOTBALL_ODDS = 4.0;
 
 const CFG = {
   minForm: 3, // recent matches needed for full form confidence
-  minProb: { football: 0.5, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
+  minProb: { football: 0.62, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
+  minConfidenceFootball: 0.60,
   minOdds: 1.05,
-  // No arbitrary low odds cap (e.g. 12); high-odds markets (>= 5.00) undergo independent second verification instead.
+  // Football safe odds cap prevents risky high-variance longshots (e.g. @4.30); non-football keeps 1000.
   maxOdds: 1000,
   wForm: 0.25,
   wH2H: 0.1,
@@ -463,14 +466,12 @@ function semanticFromApprovedMatch(apMatch) {
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'total_goals':
-    case 'first_half_total':
-    case 'second_half_total':
       return {
         kind: 'threshold',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
+        family: 'total_goals',
+        approvedMarketId: 'total_goals',
         domain: 'goal',
-        period: apMatch.period,
+        period: 'ft',
         teamScope: 'match',
         dir: apMatch.dir,
         line: apMatch.line,
@@ -1222,8 +1223,15 @@ function candidates(ev, req) {
     return out;
   }
 
-  // Football strictly enforces the 30-market catalogue unconditionally (never allows handicaps or unapproved football markets).
+  // Football strictly enforces the 14-market catalogue unconditionally (never allows 1H/2H Over/Under, handicaps, or unapproved football markets).
   const isFootball = profile.sport === 'football';
+  if (isFootball && ev && ev.league) {
+    const compClass = classifyCompetition(ev);
+    if (compClass && compClass.type === 'domestic_cup') {
+      ev.rejected = `excluded_domestic_cup:${compClass.reason || 'domestic_cup'}`;
+      return out;
+    }
+  }
   const enforceApprovedOnly = isFootball ? true : !(req && req.allowUnapprovedMarkets === true);
   const familiesSet = new Set();
   const headingsSet = new Set();
@@ -1331,14 +1339,20 @@ function candidates(ev, req) {
     evaluatedHeadingsSet.add(normTitle);
     if (ap && ap.approved) approvedMarketsEvaluatedSet.add(ap.approvedMarketId);
 
-    const qualifies = res.p >= minProb && m.odds >= CFG.minOdds && m.odds <= CFG.maxOdds;
+    const safeOddsOk = isFootball
+      ? (m.odds <= MAX_SAFE_FOOTBALL_ODDS && (m.odds <= HIGH_ODDS_THRESHOLD || (res.p >= 0.72 && profile.confidenceScore >= 0.78)))
+      : (m.odds <= CFG.maxOdds);
+    const safeConfOk = !isFootball || profile.confidenceScore >= CFG.minConfidenceFootball;
+    const qualifies = res.p >= minProb && m.odds >= CFG.minOdds && safeOddsOk && safeConfOk;
     if (qualifies && ap && ap.approved) approvedMarketsQualifyingSet.add(ap.approvedMarketId);
     if (!qualifies) {
       rejectedInsufficientEvidenceCount++;
       if (rejectedAlternatives.length < 12) {
         const whyNo = res.p < minProb
           ? `modelProbability ${res.p.toFixed(2)} < threshold ${minProb.toFixed(2)}`
-          : `odds ${m.odds} outside [${CFG.minOdds}, ${CFG.maxOdds}]`;
+          : (!safeOddsOk
+            ? `unsafe football odds ${m.odds} (max safe ${CFG.maxSafeFootballOdds})`
+            : `odds ${m.odds} outside [${CFG.minOdds}, ${CFG.maxOdds}]`);
         rejectedAlternatives.push({
           market: m.title,
           outcome: m.label,
@@ -1348,6 +1362,8 @@ function candidates(ev, req) {
           reason: whyNo,
         });
       }
+      // Hard safety gate: never emit unsafe high-odds football picks (> 4.0) into candidate pool
+      if (isFootball && !safeOddsOk) continue;
     }
 
     const resolvedLine = isFootball

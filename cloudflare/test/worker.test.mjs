@@ -684,3 +684,56 @@ test('Cloudflare Worker: GET /pools/active reports live pool presence and allows
     assert.equal(postActive.count, 0);
   }
 });
+
+test('Req 5: POST /jobs/:id/delete and DELETE /jobs/:id remove stale/stuck research jobs safely without touching other jobs or tickets', async () => {
+  const kv = createMemoryKv();
+  const env = makeEnv(kv);
+  const mockFetch = async () => new Response('', { status: 204 });
+  const now = Date.UTC(2026, 11, 6, 8, 0, 0);
+
+  // Seed two jobs: one stale/stuck job from 2 days ago and one healthy completed ticket job
+  const staleJobId = 'job_stuck_2days';
+  const goodJobId = 'job_healthy_ticket';
+  await kv.put(`job:${staleJobId}`, JSON.stringify({
+    jobId: staleJobId,
+    status: 'running',
+    createdAt: now - 48 * 3600 * 1000,
+    updatedAt: now - 48 * 3600 * 1000,
+    request: { sports: ['football'], target: 40 },
+  }));
+  await kv.put(`job:${goodJobId}`, JSON.stringify({
+    jobId: goodJobId,
+    status: 'done',
+    createdAt: now - 3600 * 1000,
+    updatedAt: now - 3500 * 1000,
+    booking: { ok: true, code: 'KEEP01' },
+  }));
+  await kv.put('meta:active_job', JSON.stringify({ jobId: staleJobId, status: 'running' }));
+  await kv.put('meta:recent_jobs', JSON.stringify([
+    { jobId: goodJobId, status: 'done', bookingCode: 'KEEP01' },
+    { jobId: staleJobId, status: 'running' },
+  ]));
+
+  // Delete the stuck job via POST /jobs/:id/delete
+  const delRes = await handleRequest(new Request(`https://worker.test/jobs/${staleJobId}/delete`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(delRes.status, 200);
+  const delBody = await delRes.json();
+  assert.equal(delBody.ok, true);
+  assert.equal(delBody.deleted, true);
+  assert.equal(delBody.jobId, staleJobId);
+
+  // Verify stuck job is gone from KV, recent_jobs, and active_job
+  assert.equal(await kv.get(`job:${staleJobId}`), null);
+  assert.equal(await kv.get('meta:active_job'), null);
+  const recent = JSON.parse(await kv.get('meta:recent_jobs'));
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].jobId, goodJobId);
+
+  // Verify healthy ticket job is completely untouched
+  const kept = JSON.parse(await kv.get(`job:${goodJobId}`));
+  assert.equal(kept.booking.code, 'KEEP01');
+});

@@ -1358,9 +1358,13 @@ async function main() {
       maxPerCompetition: 5,
       targetPoolCapacity: poolLedger.MASTER_POOL_MAX_CAPACITY,
       maxResearchQueue,
+      excludeDomesticCups: true,
+      excludeUnclassified: true,
     });
     allEvents.length = 0;
     allEvents.push(...divRes.selected);
+    state.counts.domesticCupsExcluded = divRes.excludedDomesticCups || 0;
+    state.counts.unclassifiedCompetitionsExcluded = divRes.excludedUnclassified || 0;
     state.counts.competitionsInspected = divRes.competitionsTotal;
     state.counts.competitionsSelected = divRes.competitionsSelected;
     state.counts.fixturesWithIdentifiedLeagues = allEvents.filter((e) => e.league).length;

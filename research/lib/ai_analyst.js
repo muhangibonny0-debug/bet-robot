@@ -660,8 +660,6 @@ function analyzeFixtureOfflineFallback(ev, deterministicCandidates = [], statsPa
     if (['double_chance', 'match_result_1x2_1up', 'draw_no_bet', 'home_win_to_nil', 'away_win_to_nil'].includes(id)) return 'result_ft';
     if (id === 'total_goals') return 'total_ft';
     if (['home_team_total', 'away_team_total', 'btts'].includes(id)) return 'goals_team_ft';
-    if (id === 'first_half_total') return 'first_half';
-    if (id === 'second_half_total') return 'second_half';
     if (id === 'corner_1x2') return 'corners';
     if (['home_score_both_halves', 'away_score_both_halves'].includes(id)) return 'both_halves';
     if (['home_win_either_half', 'away_win_either_half'].includes(id)) return 'win_either_half';
