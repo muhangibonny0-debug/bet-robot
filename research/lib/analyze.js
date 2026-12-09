@@ -1197,16 +1197,23 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
 function buildLegMsportStatsSnapshot(ev) {
   const st = (ev && ev.stats) || {};
   const l5 = st.lastFiveMatches || {};
-  const mapRecent = (rec, fallbackForm) => {
-    const rawMatches = rec && Array.isArray(rec.matches) ? rec.matches.slice(0, 5) : [];
-    const matches = rawMatches.map((m) => ({
-      date: String(m.date || ''),
-      opponent: String(m.opponent || ''),
-      venue: String(m.venue || ''),
-      score: String(m.score || ''),
-      result: String(m.result || ''),
-      competition: String(m.competition || ''),
-    }));
+  const prev = st.previousMatches || {};
+  const mapRecent = (rec, prevList, fallbackForm) => {
+    const rawMatches = (rec && Array.isArray(rec.matches) && rec.matches.length)
+      ? rec.matches.slice(0, 5)
+      : (Array.isArray(prevList) ? prevList.slice(0, 5) : []);
+    const matches = rawMatches.map((m) => {
+      const isHomeRole = m.venue === 'H' || m.role === 'home';
+      const opp = String(m.opponent || (isHomeRole ? (m.away || m.awayTeam || '') : (m.home || m.homeTeam || ''))).trim();
+      return {
+        date: String(m.date || ''),
+        opponent: opp,
+        venue: String(m.venue || (m.role === 'home' ? 'H' : (m.role === 'away' ? 'A' : ''))),
+        score: String(m.score || ''),
+        result: String(m.result || ''),
+        competition: String(m.competition || ''),
+      };
+    });
     const form = String((rec && rec.formString) || fallbackForm || matches.map((m) => m.result).join('') || '').slice(0, 5);
     return {
       count: matches.length,
@@ -1217,13 +1224,23 @@ function buildLegMsportStatsSnapshot(ev) {
     };
   };
   const lp = st.leaguePosition || {};
-  const mapStanding = (s, fallbackPos) => {
-    if (s && Number.isFinite(Number(s.position)) && Number(s.position) > 0) {
+  const std = st.standings || {};
+  const totalTeamsVal = (lp.totalTeams != null && Number.isFinite(Number(lp.totalTeams)) && Number(lp.totalTeams) > 0)
+    ? Number(lp.totalTeams)
+    : ((std.totalTeams != null && Number.isFinite(Number(std.totalTeams)) && Number(std.totalTeams) > 0) ? Number(std.totalTeams) : null);
+  const mapStanding = (sLp, sStd, fallbackPos) => {
+    const src = (sLp && Number(sLp.position || sLp.pos) > 0)
+      ? sLp
+      : ((sStd && Number(sStd.position || sStd.pos) > 0) ? sStd : null);
+    if (src) {
+      const pos = Number(src.position || src.pos);
+      const ptsRaw = src.points != null ? src.points : (src.pts != null ? src.pts : src.pointsTotal);
+      const playedRaw = src.played != null ? src.played : src.total;
       return {
-        position: Number(s.position),
-        points: s.points != null && Number.isFinite(Number(s.points)) ? Number(s.points) : null,
-        played: s.played != null && Number.isFinite(Number(s.played)) ? Number(s.played) : null,
-        totalTeams: lp.totalTeams != null && Number.isFinite(Number(lp.totalTeams)) ? Number(lp.totalTeams) : null,
+        position: pos,
+        points: ptsRaw != null && Number.isFinite(Number(ptsRaw)) ? Number(ptsRaw) : null,
+        played: playedRaw != null && Number.isFinite(Number(playedRaw)) ? Number(playedRaw) : null,
+        totalTeams: totalTeamsVal,
         competition: String(lp.competition || (ev && ev.league) || ''),
       };
     }
@@ -1232,7 +1249,7 @@ function buildLegMsportStatsSnapshot(ev) {
         position: Number(fallbackPos),
         points: null,
         played: null,
-        totalTeams: lp.totalTeams != null && Number.isFinite(Number(lp.totalTeams)) ? Number(lp.totalTeams) : null,
+        totalTeams: totalTeamsVal,
         competition: String(lp.competition || (ev && ev.league) || ''),
       };
     }
@@ -1244,13 +1261,13 @@ function buildLegMsportStatsSnapshot(ev) {
     status: String(st.status || (st.available ? 'complete' : 'unavailable')),
     home: {
       team: String((ev && ev.home) || ''),
-      lastFive: mapRecent(l5.home, st.homeForm),
-      standing: mapStanding(lp.home, st.homePos),
+      lastFive: mapRecent(l5.home, prev.home, st.homeForm),
+      standing: mapStanding(lp.home, std.home, st.homePos),
     },
     away: {
       team: String((ev && ev.away) || ''),
-      lastFive: mapRecent(l5.away, st.awayForm),
-      standing: mapStanding(lp.away, st.awayPos),
+      lastFive: mapRecent(l5.away, prev.away, st.awayForm),
+      standing: mapStanding(lp.away, std.away, st.awayPos),
     },
   };
 }
@@ -1265,8 +1282,10 @@ function buildTenWordPickComment(ev, st, m, res) {
   const pct = Math.round((Number(res && res.p) || 0) * 100);
   const hf = String((st && st.homeForm) || '').slice(0, 5);
   const af = String((st && st.awayForm) || '').slice(0, 5);
-  const hp = st && st.homePos ? `#${st.homePos}` : '';
-  const ap = st && st.awayPos ? `#${st.awayPos}` : '';
+  const hPosNum = (st && (st.homePos || (st.leaguePosition && st.leaguePosition.home && st.leaguePosition.home.position) || (st.standings && st.standings.home && st.standings.home.pos))) || 0;
+  const aPosNum = (st && (st.awayPos || (st.leaguePosition && st.leaguePosition.away && st.leaguePosition.away.position) || (st.standings && st.standings.away && st.standings.away.pos))) || 0;
+  const hp = hPosNum > 0 ? `#${hPosNum}` : '';
+  const ap = aPosNum > 0 ? `#${aPosNum}` : '';
   const rankPart = (hp && ap) ? `table ${hp} vs ${ap},` : '';
   const formPart = (hf && af) ? `form ${hf} vs ${af},` : (hf ? `home ${hf},` : '');
   const raw = `${formPart} ${rankPart} ${pct}% MSport probability supports pick`.replace(/\s+/g, ' ').trim();

@@ -261,3 +261,45 @@ test('Regression: Target 36 succeeds within 10 legs by preferring verified 1x2/D
   assert.ok(sel.totalOdds >= 36, `Combined odds must reach >= 36, got ${sel.totalOdds}`);
   assert.ok(sel.legs.every((l) => l.approvedMarketId === 'match_result_1x2'), 'Must select verified 1x2 picks instead of @1.08 fillers');
 });
+
+test('Regression: gismo.js standings (st.standings.home.pos/pts) and st.previousMatches populate msportStats and pickComment cleanly', () => {
+  const gismoEv = {
+    key: 'football:gismo_standings',
+    sport: 'football',
+    home: 'SS Arezzo',
+    away: 'Cesena FC',
+    league: 'Italy - Serie B',
+    stats: {
+      available: true,
+      status: 'complete',
+      source: 'sportradar-gismo',
+      homeForm: 'LWLDL',
+      awayForm: 'LDWWW',
+      standings: {
+        totalTeams: 20,
+        home: { pos: 14, pts: 19, played: 17 },
+        away: { pos: 5, pts: 31, played: 17 },
+      },
+      previousMatches: {
+        home: [
+          { date: '2026-12-05', home: 'SS Arezzo', away: 'Bari', score: '0-2', role: 'home', result: 'L' },
+          { date: '2026-12-01', home: 'Modena', away: 'SS Arezzo', score: '0-1', role: 'away', result: 'W' },
+        ],
+        away: [
+          { date: '2026-12-06', home: 'Cesena FC', away: 'Palermo', score: '2-0', role: 'home', result: 'W' },
+        ],
+      },
+    },
+  };
+  const snap = analyze.buildLegMsportStatsSnapshot(gismoEv);
+  assert.equal(snap.home.standing.position, 14);
+  assert.equal(snap.home.standing.points, 19);
+  assert.equal(snap.home.standing.played, 17);
+  assert.equal(snap.home.standing.totalTeams, 20);
+  assert.equal(snap.away.standing.position, 5);
+  assert.equal(snap.away.standing.points, 31);
+  assert.equal(snap.home.lastFive.matches.length, 2);
+  assert.equal(snap.home.lastFive.matches[0].opponent, 'Bari');
+  assert.equal(snap.home.lastFive.matches[0].score, '0-2');
+  assert.equal(snap.away.lastFive.matches[0].opponent, 'Palermo');
+});

@@ -498,21 +498,30 @@ function parseStandings(data, homeUid, awayUid) {
   const tables = Array.isArray(data.tables)
     ? data.tables
     : (Array.isArray(data.tablerows) ? [data] : (data.season && Array.isArray(data.season.tables) ? data.season.tables : []));
-  let homeRow = null, awayRow = null;
+  let homeRow = null, awayRow = null, totalTeams = 0;
   for (const tb of tables) {
     const rows = Array.isArray(tb && tb.tablerows) ? tb.tablerows : [];
+    if (rows.length > totalTeams) totalTeams = rows.length;
     for (const r of rows) {
       const uid = Number((r && r.team && (r.team.uid || r.team._id)) || 0);
-      if (uid === homeUid && !homeRow) {
-        homeRow = { pos: r.pos, pts: r.points, played: r.total, win: r.win, draw: r.draw, loss: r.loss, gf: r.goalsfor, ga: r.goalsagainst };
+      const posVal = Number(r.pos || r.position || 0);
+      const ptsVal = r.points != null ? Number(r.points) : (r.pointsTotal != null ? Number(r.pointsTotal) : null);
+      const playedVal = r.total != null ? Number(r.total) : (r.played != null ? Number(r.played) : null);
+      const winVal = r.win != null ? r.win : r.winTotal;
+      const drawVal = r.draw != null ? r.draw : r.drawTotal;
+      const lossVal = r.loss != null ? r.loss : r.lossTotal;
+      const gfVal = r.goalsfor != null ? r.goalsfor : r.goalsForTotal;
+      const gaVal = r.goalsagainst != null ? r.goalsagainst : r.goalsAgainstTotal;
+      if (uid === homeUid && !homeRow && posVal > 0) {
+        homeRow = { pos: posVal, pts: ptsVal, played: playedVal, win: winVal, draw: drawVal, loss: lossVal, gf: gfVal, ga: gaVal };
       }
-      if (uid === awayUid && !awayRow) {
-        awayRow = { pos: r.pos, pts: r.points, played: r.total, win: r.win, draw: r.draw, loss: r.loss, gf: r.goalsfor, ga: r.goalsagainst };
+      if (uid === awayUid && !awayRow && posVal > 0) {
+        awayRow = { pos: posVal, pts: ptsVal, played: playedVal, win: winVal, draw: drawVal, loss: lossVal, gf: gfVal, ga: gaVal };
       }
     }
   }
   if (!homeRow && !awayRow) return null;
-  return { home: homeRow, away: awayRow };
+  return { home: homeRow, away: awayRow, totalTeams };
 }
 
 // Schema-tolerant parser for Sportradar stats_season_overunder/{seasonId}.
