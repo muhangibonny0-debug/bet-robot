@@ -29,7 +29,7 @@ const { maxSelectionsForTarget } = require('./ticket');
 const DEFAULT_RESERVATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MASTER_POOL_MAX_CAPACITY = 200;
 const DEFAULT_MAX_PER_COMPETITION = 5;
-const MAX_TICKET_SELECTIONS = 25;
+const MAX_TICKET_SELECTIONS = 50;
 const POOL_SCHEMA_VERSION = 2;
 
 const CANDIDATE_STATUS = Object.freeze({
@@ -398,6 +398,7 @@ function buildRankedFixturePool({
       modelProbability: c.modelProbability != null ? Number(c.modelProbability) : Number(c.p),
       modelLimitation: c.modelLimitation || '',
       reason: String(c.reason || '').slice(0, 220),
+      pickComment: String(c.pickComment || '').trim(),
       facts: Array.isArray(c.facts) ? c.facts.slice(0, 6) : String(c.facts || '').slice(0, 220),
       highOddsVerification: c.highOddsVerification || null,
       ...(c.msportStats ? { msportStats: c.msportStats } : {}),
@@ -718,6 +719,7 @@ function poolEntryToLeg(entry) {
     confidenceScore: entry.confidenceScore != null ? entry.confidenceScore : (c0.confidenceScore || 0.7),
     score: entry.qualityScore != null ? entry.qualityScore : (c0.score || 0.6),
     reason: entry.statisticalAnalysis || c0.reason || '',
+    pickComment: entry.pickComment || c0.pickComment || '',
     msportStats: entry.msportStats || c0.msportStats || null,
     poolPosition: entry.poolPosition,
   };

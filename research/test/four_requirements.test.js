@@ -299,7 +299,7 @@ test('Req 6: Strict 12-market football allowlist completely rejects ALL Over/Und
       { i: 1, title: '1st half - total', label: 'Over 0.5', odds: 1.32 },
       { i: 2, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
       { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.24 },
-      { i: 4, title: 'Double chance', label: '1X', odds: 1.18 },
+      { i: 4, title: 'Double chance', label: '1X', odds: 1.28 },
     ],
   };
   const cands = analyze.candidates(fullEv, { sports: ['football'] });
@@ -419,7 +419,7 @@ test('Req 8: Safe match & market selection rejects Plymouth vs Barnet FA Cup 1H 
     markets: [
       { i: 0, title: 'Arsenal FC win to nil', label: 'Yes', odds: 4.50 }, // unsafe odds > 4.00 -> rejected
       { i: 1, title: 'Both teams to score(GG/NG)', label: 'Yes', odds: 2.10 }, // low prob < 0.62 -> rejected
-      { i: 2, title: 'Double chance', label: '1X', odds: 1.18 }, // safe & strongly supported -> accepted
+      { i: 2, title: 'Double chance', label: '1X', odds: 1.28 }, // safe & strongly supported -> accepted
     ],
   };
   const safeCands = analyze.candidates(leagueRisky, { sports: ['football'] });

@@ -10,57 +10,33 @@ const msport = require('../lib/msport');
 const leaguePriority = require('../lib/league_priority');
 const perf = require('../lib/performance_tracker');
 
-test('Upgrade 1 & 2: Hard odds-based max selections per ticket (<50->10, 50..100->17, >100..200->25) and honest failure when unmet', () => {
+test('Upgrade 1 & 2: 200-match pool, legs limit temporarily lifted to 50, tiny <1.25 football odds rejected, and 10-word pickComment generated', () => {
   assert.equal(poolLedger.MASTER_POOL_MAX_CAPACITY, 200);
-  assert.equal(ticket.maxSelectionsForTarget(20), 10);
-  assert.equal(ticket.maxSelectionsForTarget(49.99), 10);
-  assert.equal(ticket.maxSelectionsForTarget(50), 17);
-  assert.equal(ticket.maxSelectionsForTarget(100), 17);
-  assert.equal(ticket.maxSelectionsForTarget(101), 25);
-  assert.equal(ticket.maxSelectionsForTarget(200), 25);
+  assert.equal(ticket.maxSelectionsForTarget(20), 50);
+  assert.equal(ticket.maxSelectionsForTarget(100), 50);
+  assert.equal(ticket.maxSelectionsForTarget(200), 50);
 
-  // Build 30 qualifying Double Chance candidates at @1.25 each (1.25^10 = 9.31 < 40, 1.25^17 = 44.4 < 80, 1.25^25 = 264.7 >= 150)
-  const cands = Array.from({ length: 30 }, (_, i) => ({
-    evKey: `f:${i + 1}`,
-    fixtureId: 9000 + i,
-    sport: 'football',
-    home: `Home${i + 1}`,
-    away: `Away${i + 1}`,
-    league: 'England - Premier League',
-    market: 'Double chance',
-    outcome: '1X',
-    approvedMarketId: 'double_chance',
-    canonicalOutcome: '1X',
-    odds: 1.25,
-    p: 0.84,
-    confidenceScore: 0.85,
-    score: 0.82 - i * 0.001,
-    ts: 1e12 + i * 1000,
-  }));
+  // Tiny filler odds (< 1.25) MUST be rejected on football; >= 1.25 qualifying picks pass
+  const cands = [
+    ...Array.from({ length: 15 }, (_, i) => ({
+      evKey: `f:tiny_${i + 1}`, fixtureId: 9100 + i, sport: 'football',
+      home: `TinyH${i + 1}`, away: `TinyA${i + 1}`, league: 'England - Premier League',
+      market: 'Double chance', outcome: '1X', approvedMarketId: 'double_chance', canonicalOutcome: '1X',
+      odds: 1.12, p: 0.90, confidenceScore: 0.85, score: 0.80, ts: 1e12 + i * 1000,
+    })),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      evKey: `f:good_${i + 1}`, fixtureId: 9200 + i, sport: 'football',
+      home: `Home${i + 1}`, away: `Away${i + 1}`, league: 'England - Premier League',
+      market: 'Double chance', outcome: '1X', approvedMarketId: 'double_chance', canonicalOutcome: '1X',
+      odds: 1.35, p: 0.80, confidenceScore: 0.85, score: 0.78 - i * 0.001, ts: 1e12 + i * 1000,
+    })),
+  ];
 
-  // Target 40 (<50): max 10 legs -> 1.25^10 = 9.31 < 40 -> honest failure, NEVER exceeds 10 legs!
   const r40 = ticket.build(cands, { target: 40 });
-  assert.ok(r40.legs.length <= 10, `must never exceed 10 legs for target < 50, got ${r40.legs.length}`);
-  assert.equal(r40.status, 'partial');
-  assert.equal(r40.bookable, false);
-
-  // Target 8 (<50): 1.25^10 = 9.31 >= 8 -> succeeds within 10 legs!
-  const r8 = ticket.build(cands, { target: 8 });
-  assert.ok(r8.legs.length <= 10);
-  assert.equal(r8.status, 'ready');
-  assert.equal(r8.bookable, true);
-
-  // Target 80 (50..100): max 17 legs -> 1.25^17 = 44.4 < 80 -> honest failure, NEVER exceeds 17 legs!
-  const r80 = ticket.build(cands, { target: 80 });
-  assert.ok(r80.legs.length <= 17, `must never exceed 17 legs for target 50..100, got ${r80.legs.length}`);
-  assert.equal(r80.status, 'partial');
-  assert.equal(r80.bookable, false);
-
-  // Target 150 (>100..200): max 25 legs -> 1.25^23 = 169.4 >= 150 -> succeeds within 25 legs!
-  const r150 = ticket.build(cands, { target: 150 });
-  assert.ok(r150.legs.length <= 25, `must never exceed 25 legs for target >100..200, got ${r150.legs.length}`);
-  assert.equal(r150.status, 'ready');
-  assert.equal(r150.bookable, true);
+  assert.equal(r40.status, 'ready');
+  assert.equal(r40.bookable, true);
+  assert.ok(r40.legs.every((l) => l.odds >= 1.25), 'No football leg may have tiny filler odds < 1.25');
+  assert.ok(r40.total >= 40);
 });
 
 test('Upgrade 4 & 5: All Over/Under markets disabled; Double Chance, 1x2 Home/Away, and Win Either Half restored & verified', () => {
@@ -189,9 +165,9 @@ test('Upgrade 8: Genuine MSport last-5, half-time periods.p1, and league standin
     stats,
     markets: [
       { i: 0, title: '1x2', label: '1', odds: 1.35 },
-      { i: 1, title: 'Double chance', label: '1X', odds: 1.12 },
-      { i: 2, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.24 },
-      { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.20 }, // MUST be rejected
+      { i: 1, title: 'Double chance', label: '1X', odds: 1.28 },
+      { i: 2, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.32 },
+      { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.28 }, // MUST be rejected
     ],
   };
 
@@ -201,6 +177,7 @@ test('Upgrade 8: Genuine MSport last-5, half-time periods.p1, and league standin
   assert.ok(ids.has('double_chance'), 'Double Chance must evaluate');
   assert.ok(ids.has('home_win_either_half'), 'Win Either Half must evaluate using real MSport periods.p1');
   assert.equal(ids.has('total_goals'), false, 'Total Over/Under must be rejected');
+  assert.ok(cands[0].pickComment && cands[0].pickComment.split(/\s+/).length <= 10, `pickComment must be <= 10 words, got "${cands[0].pickComment}"`);
 
   // Verify genuine msportStats snapshot attached to leg
   const ms = cands[0].msportStats;

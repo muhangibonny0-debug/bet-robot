@@ -17,6 +17,7 @@ const CFG = {
   minForm: 3, // recent matches needed for full form confidence
   minProb: { football: 0.62, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
   minConfidenceFootball: 0.60,
+  minFootballOdds: 1.25,
   minOdds: 1.05,
   // Football safe odds cap prevents risky high-variance longshots (e.g. @4.30); non-football keeps 1000.
   maxOdds: 1000,
@@ -1254,6 +1255,25 @@ function buildLegMsportStatsSnapshot(ev) {
   };
 }
 
+function trimToTenWords(text) {
+  const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (words.length <= 10) return words.join(' ');
+  return words.slice(0, 10).join(' ');
+}
+
+function buildTenWordPickComment(ev, st, m, res) {
+  const pct = Math.round((Number(res && res.p) || 0) * 100);
+  const hf = String((st && st.homeForm) || '').slice(0, 5);
+  const af = String((st && st.awayForm) || '').slice(0, 5);
+  const hp = st && st.homePos ? `#${st.homePos}` : '';
+  const ap = st && st.awayPos ? `#${st.awayPos}` : '';
+  const rankPart = (hp && ap) ? `table ${hp} vs ${ap},` : '';
+  const formPart = (hf && af) ? `form ${hf} vs ${af},` : (hf ? `home ${hf},` : '');
+  const raw = `${formPart} ${rankPart} ${pct}% MSport probability supports pick`.replace(/\s+/g, ' ').trim();
+  const trimmed = trimToTenWords(raw);
+  return trimmed || trimToTenWords(res && res.why ? res.why : `${pct}% MSport statistical support`);
+}
+
 function candidates(ev, req) {
   const out = [];
   const st = ev.stats || {};
@@ -1384,7 +1404,7 @@ function candidates(ev, req) {
     if (ap && ap.approved) approvedMarketsEvaluatedSet.add(ap.approvedMarketId);
 
     const safeOddsOk = isFootball
-      ? (m.odds <= MAX_SAFE_FOOTBALL_ODDS && (m.odds <= HIGH_ODDS_THRESHOLD || (res.p >= 0.72 && profile.confidenceScore >= 0.78)))
+      ? (m.odds >= CFG.minFootballOdds && m.odds <= MAX_SAFE_FOOTBALL_ODDS && (m.odds <= HIGH_ODDS_THRESHOLD || (res.p >= 0.72 && profile.confidenceScore >= 0.78)))
       : (m.odds <= CFG.maxOdds);
     const safeConfOk = !isFootball || profile.confidenceScore >= CFG.minConfidenceFootball;
     const qualifies = res.p >= minProb && m.odds >= CFG.minOdds && safeOddsOk && safeConfOk;
@@ -1475,6 +1495,7 @@ function candidates(ev, req) {
       ),
       requiresHighOddsVerification: m.odds >= HIGH_ODDS_THRESHOLD,
       reason: res.why,
+      pickComment: buildTenWordPickComment(ev, st, m, res),
       facts: profile.facts,
       msportStats: buildLegMsportStatsSnapshot(ev),
     };

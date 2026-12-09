@@ -711,15 +711,12 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
     (existingJob && existingJob.request && existingJob.request.target) ||
     0
   );
-  if (reqTarget > 0) {
-    const maxAllowedLegs = reqTarget < 50 ? 10 : (reqTarget <= 100 ? 17 : 25);
-    if (legs.length > maxAllowedLegs) {
-      return {
-        status: 'booking_failed',
-        verified: false,
-        note: `Coordinator rejected oversized ticket: ${legs.length} selections exceed maximum ${maxAllowedLegs} allowed for target odds ${reqTarget}.`,
-      };
-    }
+  if (legs.length > 50) {
+    return {
+      status: 'booking_failed',
+      verified: false,
+      note: `Coordinator rejected oversized ticket: ${legs.length} selections exceed BangBet maximum 50.`,
+    };
   }
   const verifiedTotal = Number(booking.total || ticket.total || 0);
   if (reqTarget > 1 && verifiedTotal > 0 && verifiedTotal + 1e-6 < reqTarget) {
