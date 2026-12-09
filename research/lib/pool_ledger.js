@@ -428,8 +428,18 @@ function buildRankedFixturePool({
 
   const fixtures = selectedGroups.map((g, idx) => {
     const pos = idx + 1;
-    // Retain the single strongest verified candidate for this fixture (Part 9)
-    const primary = g.cands.sort((a, b) => (b.score - a.score) || (b.p - a.p))[0];
+    // Retain up to 3 distinct verified qualifying candidates per fixture (strongest quality first)
+    const sortedCands = [...g.cands].sort((a, b) => (b.score - a.score) || (b.p - a.p));
+    const distinctCands = [];
+    const seenMk = new Set();
+    for (const c of sortedCands) {
+      const k = `${c.approvedMarketId || c.market}::${c.canonicalOutcome || c.outcome}`;
+      if (seenMk.has(k)) continue;
+      seenMk.add(k);
+      distinctCands.push(c);
+      if (distinctCands.length >= 3) break;
+    }
+    const primary = distinctCands[0];
     const kickoffIso = g.kickoffTs > 0 ? new Date(g.kickoffTs).toISOString() : '';
 
     return {
@@ -493,8 +503,9 @@ function buildRankedFixturePool({
       reservedUntil: 0,
       stale: false,
       exclusionReason: '',
-      // Retain single strongest candidate in bestCandidates for backward compatibility
-      bestCandidates: [primary],
+      // Retain up to 3 verified qualifying candidates so ticket construction can pick the strongest
+      // non-filler qualifying market on each fixture without sacrificing statistical quality.
+      bestCandidates: distinctCands,
     };
   });
 
@@ -810,8 +821,52 @@ async function selectSequentialTicketFromPool(pool, {
       continue;
     }
 
+    // 3b. Quality-first pace check across this fixture's verified qualifying candidates:
+    // Never waste a slot on an ultra-low @1.07-@1.18 filler when the same fixture has a stronger
+    // verified qualifying market (e.g. 1x2, Double Chance, Draw No Bet, Win Either Half) OR
+    // when later unused fixtures in the pool offer stronger qualifying non-filler picks.
+    const remainingSlots = Math.max(1, capLegs - selectedLegs.length);
+    const neededPerLeg = (target > 0 && runningOdds < target)
+      ? Math.pow(target / runningOdds, 1 / remainingSlots)
+      : 1.0;
+    let activeCand = (Array.isArray(entry.bestCandidates) && entry.bestCandidates[0]) || null;
+    if (target > 0 && Array.isArray(entry.bestCandidates) && entry.bestCandidates.length > 1) {
+      const paceFloor = Math.max(1.22, Math.min(neededPerLeg, 1.65));
+      const paceMatches = entry.bestCandidates
+        .filter((bc) => bc && Number(bc.odds) >= paceFloor && Number(bc.odds) <= 4.0)
+        .sort((a, b) => (Number(b.p) || 0) - (Number(a.p) || 0));
+      if (paceMatches.length) {
+        activeCand = paceMatches[0];
+        entry.odds = Number(activeCand.odds);
+        entry.bookmakerMarketId = activeCand.marketId || entry.bookmakerMarketId;
+        entry.bookmakerMarketLabel = activeCand.market || entry.bookmakerMarketLabel;
+        entry.approvedMarketId = activeCand.approvedMarketId || entry.approvedMarketId;
+        entry.approvedMarketName = activeCand.approvedMarketName || entry.approvedMarketName;
+        entry.selectionId = activeCand.outcomeId || entry.selectionId;
+        entry.selectionLabel = activeCand.outcome || entry.selectionLabel;
+        entry.canonicalOutcome = activeCand.canonicalOutcome || entry.canonicalOutcome;
+        entry.modelProbability = activeCand.modelProbability != null ? activeCand.modelProbability : entry.modelProbability;
+        entry.bestCandidates = [activeCand, ...entry.bestCandidates.filter((x) => x !== activeCand)];
+      }
+    }
+
     // 4. Recheck exact market & selection on BangBet + refresh current odds
     let currentOdds = Number(entry.odds);
+    if (target > 0 && currentOdds < 1.22 && neededPerLeg >= 1.32) {
+      let strongerRemaining = 0;
+      for (let j = idx + 1; j < pool.fixtures.length; j++) {
+        const fut = pool.fixtures[j];
+        if (!fut || fut.assigned || fut.consumed || fut.stale || !fut.eligible) continue;
+        const futBest = Array.isArray(fut.bestCandidates)
+          ? Math.max(...fut.bestCandidates.map((bc) => Number(bc && bc.odds) || 0), Number(fut.odds) || 0)
+          : (Number(fut.odds) || 0);
+        if (futBest >= 1.22) strongerRemaining++;
+      }
+      if (strongerRemaining >= remainingSlots) {
+        skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'ultra_low_filler_deferred' });
+        continue;
+      }
+    }
     if (typeof verifyCandidateLive === 'function') {
       const check = await verifyCandidateLive(entry, idx);
       if (!check || !check.ok || check.available === false) {

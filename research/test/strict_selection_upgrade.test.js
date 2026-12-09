@@ -241,3 +241,46 @@ test('Upgrade 9: Historical performance & probability calibration tracker record
   assert.ok(rep.byCategory.double_chance.wins === 1);
   assert.ok(rep.byCategory.match_result_1x2.losses === 1);
 });
+
+test('Regression: Target 36 succeeds within 10 legs by preferring verified 1x2/DC/DNB picks over @1.08 filler picks', async () => {
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const cands = [];
+  // 20 fixtures, each offering BOTH a @1.08 "score both halves: No" filler (p=0.93) AND a verified @1.52 1x2 Home Win (p=0.73)
+  for (let i = 1; i <= 20; i++) {
+    cands.push({
+      evKey: `f:reg_${i}`, fixtureId: 80000 + i, sport: 'football',
+      home: `Home${i}`, away: `Away${i}`, league: 'England - Premier League', country: 'England',
+      market: `Away${i} to score in both halves`, outcome: 'No',
+      approvedMarketId: 'away_score_both_halves', canonicalOutcome: 'A:N',
+      selectedTeam: `Away${i}`, teamSide: 'A', yesNo: 'N',
+      odds: 1.08, p: 0.93, modelProbability: 0.93, confidenceScore: 0.85, score: 0.62,
+      ts: nowMs + 7200 * 1000 + i * 1000,
+    });
+    cands.push({
+      evKey: `f:reg_${i}`, fixtureId: 80000 + i, sport: 'football',
+      home: `Home${i}`, away: `Away${i}`, league: 'England - Premier League', country: 'England',
+      market: '1x2', outcome: '1',
+      approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', side: 'H',
+      odds: 1.52, p: 0.73, modelProbability: 0.73, confidenceScore: 0.85, score: 0.72,
+      ts: nowMs + 7200 * 1000 + i * 1000,
+    });
+  }
+
+  const pool = poolLedger.buildRankedFixturePool({
+    poolIdentity: poolLedger.computePoolIdentity({ sports: ['football'], scope: 'today' }, null, 1),
+    qualifyingCandidates: cands,
+    nowMs,
+    enforceCompetitionCap: false,
+  });
+
+  const sel = await poolLedger.selectSequentialTicketFromPool(pool, {
+    jobId: 'job_reg_36',
+    targetOdds: 36,
+    nowMs,
+  });
+
+  assert.equal(sel.ok, true, `Target 36 must succeed within 10 legs, got status=${sel.status} totalOdds=${sel.totalOdds}`);
+  assert.ok(sel.legs.length <= 10, `Must not exceed 10 legs, got ${sel.legs.length}`);
+  assert.ok(sel.totalOdds >= 36, `Combined odds must reach >= 36, got ${sel.totalOdds}`);
+  assert.ok(sel.legs.every((l) => l.approvedMarketId === 'match_result_1x2'), 'Must select verified 1x2 picks instead of @1.08 fillers');
+});

@@ -1463,8 +1463,16 @@ function candidates(ev, req) {
       ...(Array.isArray(m.marketGroups) && m.marketGroups.length ? { marketGroups: m.marketGroups } : {}),
       bookmakerVerified: true,
       catalogId: m.catalogId,
-      // Evidence-first composite score: prioritizes modelProbability & confidenceScore over high odds
-      score: res.p * (0.60 + 0.40 * profile.confidenceScore) + Math.min(0.12, 0.10 * Math.max(0, res.p * m.odds - 1)),
+      // Evidence-first composite score: prioritizes modelProbability & confidenceScore,
+      // while penalizing degenerate ultra-low filler odds (< 1.25) so strong 1x2 / Double Chance /
+      // Draw No Bet / Win Either Half picks are not drowned out by @1.07 "Score Both Halves: No" fillers.
+      score: Math.max(
+        0,
+        res.p * (0.60 + 0.40 * profile.confidenceScore) +
+          Math.min(0.12, 0.10 * Math.max(0, res.p * m.odds - 1)) -
+          (m.odds < 1.25 ? (1.25 - m.odds) * 1.4 : 0) -
+          (m.odds > 2.50 && res.p < 0.78 ? (m.odds - 2.50) * 0.12 : 0)
+      ),
       requiresHighOddsVerification: m.odds >= HIGH_ODDS_THRESHOLD,
       reason: res.why,
       facts: profile.facts,
