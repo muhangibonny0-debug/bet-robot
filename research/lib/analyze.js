@@ -1691,6 +1691,7 @@ function verifyHighOddsCandidate(cand, ev, freshStats, freshMarkets) {
 module.exports = {
   candidates,
   buildEvidenceProfile,
+  buildLegMsportStatsSnapshot,
   interpretMarketSemantics,
   evaluateSemanticMarket,
   calibrateLambdasWithProbs,

@@ -2038,6 +2038,7 @@ async function main() {
           reason: c.reason, facts: c.facts, url: c.url,
           statsStatus: (srcEv && srcEv.statsStatus) || st.status || 'unavailable',
           statsSource: st.source || '',
+          msportStats: c.msportStats || (srcEv ? analyze.buildLegMsportStatsSnapshot(srcEv) : null),
           categoriesAvailable: Object.entries(cats).filter(([, v]) => v).map(([k]) => k),
           categoriesMissing: Object.entries(cats).filter(([, v]) => !v).map(([k]) => k),
         };
@@ -2178,6 +2179,7 @@ async function main() {
           reason: c.reason || '', facts: c.facts || [], url: c.url || '',
           statsStatus: (srcEv && srcEv.statsStatus) || c.statsStatus || st.status || 'unavailable',
           statsSource: st.source || c.statsSource || '',
+          msportStats: c.msportStats || (srcEv ? analyze.buildLegMsportStatsSnapshot(srcEv) : null),
           categoriesAvailable: Object.entries(cats).filter(([, v]) => v).map(([k]) => k),
           categoriesMissing: Object.entries(cats).filter(([, v]) => !v).map(([k]) => k),
         };
