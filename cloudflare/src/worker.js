@@ -603,14 +603,14 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
     };
   }
   const APPROVED_FOOTBALL_IDS = new Set([
-    'corner_1x2', 'draw_no_bet',
-    'away_win_to_nil', 'home_win_to_nil', 'away_score_both_halves', 'home_score_both_halves',
-    'away_team_total', 'home_team_total', 'btts', 'total_goals',
-    'match_result_1x2_1up', 'double_chance', 'home_win_either_half', 'away_win_either_half',
+    'match_result_1x2', 'match_result_1x2_1up', 'double_chance', 'draw_no_bet',
+    'home_win_either_half', 'away_win_either_half',
+    'home_win_to_nil', 'away_win_to_nil',
+    'home_score_both_halves', 'away_score_both_halves',
+    'btts', 'corner_1x2',
   ]);
   const DOMESTIC_CUP_RE = /\b(fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|community\s+shield|efl\s+trophy|fa\s+trophy|fa\s+vase|scottish\s+cup|welsh\s+cup|irish\s+cup|fai\s+cup|copa\s+del\s+rey|coppa\s+italia|dfb[\s-]*pokal|coupe\s+de\s+france|coupe\s+de\s+la\s+ligue|knvb\s+beker|beker\s+van\s+belgi|belgian\s+cup|croky\s+cup|ta[cç]a\s+de\s+portugal|ta[cç]a\s+da\s+liga|copa\s+argentina|copa\s+do\s+brasil|us\s+open\s+cup|emperor'?s\s+cup|korea\s+cup|t[uü]rkiye\s+kupas|turkish\s+cup|greek\s+cup|swiss\s+cup|[oö]fb\s+cup|svenska\s+cupen|nm\s+cupen|dbu\s+pokalen|puchar\s+polski|mol\s+cup|magyar\s+kupa|cupa\s+rom|hrvatski\s+kup|kup\s+srbije|russian\s+cup|ukrainian\s+cup|egypt\s+cup|nedbank\s+cup|uganda\s+cup|super\s*cup|supercopa|supercoppa|pokal|beker|cupen|pokalen|puchar|kupa|trophy|shield)\b/i;
   const TEAM_SPECIFIC_FOOTBALL_IDS = new Set([
-    'home_team_total', 'away_team_total',
     'home_score_both_halves', 'away_score_both_halves',
     'home_win_to_nil', 'away_win_to_nil',
     'home_win_either_half', 'away_win_either_half',
@@ -628,12 +628,19 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
         note: `Coordinator rejected prohibited football handicap leg: ${mkt} / ${out}`,
       };
     }
+    if (/\b(over|under)\s+\d+(?:\.\d+)?\b/i.test(`${mkt} ${out}`) || /\b(total\s+goals?|1st\s+half\s*-?\s*total|2nd\s+half\s*-?\s*total)\b/i.test(mkt)) {
+      return {
+        status: 'booking_failed',
+        verified: false,
+        note: `Coordinator rejected disabled Over/Under football leg: ${mkt} / ${out}`,
+      };
+    }
     const mid = String(leg.approvedMarketId || '').trim();
     if (mid && !APPROVED_FOOTBALL_IDS.has(mid)) {
       return {
         status: 'booking_failed',
         verified: false,
-        note: `Coordinator rejected unapproved football market "${mid}" (only the strict 14 football markets are allowed; 1H/2H Over/Under prohibited).`,
+        note: `Coordinator rejected unapproved football market "${mid}" (Over/Under markets are disabled; only the 12 approved non-O/U markets are allowed).`,
       };
     }
     const legComp = String(leg.competition || leg.league || '').trim();
@@ -644,7 +651,7 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
         note: `Coordinator rejected domestic cup competition leg: ${legComp}`,
       };
     }
-    if (mid === 'corner_1x2' || mid === 'draw_no_bet') {
+    if (mid === 'corner_1x2' || mid === 'draw_no_bet' || mid === 'match_result_1x2') {
       const sideRaw = String(leg.side || leg.canonicalOutcome || '').trim().toUpperCase();
       if (sideRaw === 'X' || sideRaw === 'DRAW' || /^(x|draw|tie)$/i.test(out.trim())) {
         return {
@@ -704,8 +711,18 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
     (existingJob && existingJob.request && existingJob.request.target) ||
     0
   );
+  if (reqTarget > 0) {
+    const maxAllowedLegs = reqTarget < 50 ? 10 : (reqTarget <= 100 ? 17 : 25);
+    if (legs.length > maxAllowedLegs) {
+      return {
+        status: 'booking_failed',
+        verified: false,
+        note: `Coordinator rejected oversized ticket: ${legs.length} selections exceed maximum ${maxAllowedLegs} allowed for target odds ${reqTarget}.`,
+      };
+    }
+  }
   const verifiedTotal = Number(booking.total || ticket.total || 0);
-  if (reqTarget > 1 && ticket.limitReached50 !== true && verifiedTotal > 0 && verifiedTotal + 1e-6 < reqTarget) {
+  if (reqTarget > 1 && verifiedTotal > 0 && verifiedTotal + 1e-6 < reqTarget) {
     return {
       status: 'booking_failed',
       verified: false,

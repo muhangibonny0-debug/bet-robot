@@ -2,8 +2,19 @@
 const { CFG } = require('./analyze');
 const { norm } = require('./util');
 
-// Strict BangBet website ticket selection limit (applies ONLY to final ticket legs, NEVER to discovery/inspection).
-const MAX_TICKET_SELECTIONS = 50;
+// Strict odds-based maximum selections per ticket (hard maximums, NOT targets):
+//   - Requested combined odds < 50:  max 10 selections
+//   - Requested combined odds 50..100: max 17 selections
+//   - Requested combined odds > 100 (up to 200+): max 25 selections
+const MAX_TICKET_SELECTIONS = 25;
+
+function maxSelectionsForTarget(target) {
+  const t = Number(target) || 0;
+  if (t <= 0) return 10;
+  if (t < 50) return 10;
+  if (t <= 100) return 17;
+  return 25;
+}
 
 function bandFor(target) {
   if (target <= 10) {
@@ -243,8 +254,16 @@ function build(cands, req = {}, opts = {}) {
     if (!c || !c.evKey) continue;
     if (!Number.isFinite(c.p) || !Number.isFinite(c.odds)) continue;
     if (c.p < (CFG.minProb[c.sport] || 0.5) || c.odds < CFG.minOdds || c.odds >= CFG.maxOdds) continue;
-    // Reject any high-odds candidate (>= 5.00) that failed independent second verification
-    if (c.odds >= 5.0 && c.highOddsVerification && c.highOddsVerification.verified === false) continue;
+    // Hard safety & testing-phase market gates for football:
+    // - Never exceed MAX_SAFE_FOOTBALL_ODDS (4.0)
+    // - Never allow disabled Over/Under markets
+    if (String(c.sport || 'football').toLowerCase() === 'football') {
+      if (c.odds > (CFG.maxSafeFootballOdds || 4.0)) continue;
+      const mid = String(c.approvedMarketId || '').toLowerCase();
+      if (['total_goals', 'home_team_total', 'away_team_total', 'first_half_total', 'second_half_total'].includes(mid)) continue;
+    }
+    // Reject any high-odds candidate (>= 3.00) that failed independent second verification
+    if (c.odds >= 3.0 && c.highOddsVerification && c.highOddsVerification.verified === false) continue;
 
     // Distinct-ticket pool rotation: strictly exclude ANY fixture already assigned to a finalized
     // ticket (or actively reserved) in the current research pool.
@@ -315,9 +334,10 @@ function build(cands, req = {}, opts = {}) {
   const uniqueFixtureCount = byFixture.size;
   const product = (arr) => arr.reduce((v, c) => v * c.odds, 1);
   const requestedCount = Number(req.count) || 0;
+  const oddsBasedCap = target > 0 ? maxSelectionsForTarget(target) : MAX_TICKET_SELECTIONS;
   const maxLegs = requestedCount > 0
-    ? Math.min(MAX_TICKET_SELECTIONS, requestedCount)
-    : MAX_TICKET_SELECTIONS;
+    ? Math.min(oddsBasedCap, requestedCount)
+    : oddsBasedCap;
 
   const legs = [];
   const usedEvKeys = new Set();
@@ -517,7 +537,8 @@ function build(cands, req = {}, opts = {}) {
   const total = legs.length ? product(legs) : 0;
   const band = target > 0 ? bandFor(target) : null;
   const targetReached = target > 0 && total >= target;
-  const limitReached50 = legs.length >= MAX_TICKET_SELECTIONS;
+  const limitReached = legs.length >= maxLegs;
+  const limitReached50 = false;
   const countReached = requestedCount <= 0 || legs.length === maxLegs;
 
   // Diversification telemetry for Part 10
@@ -527,11 +548,10 @@ function build(cands, req = {}, opts = {}) {
     : legs.length;
   const reusedFixturesDifferentMarketCount = usedCtx.active ? (legs.length - freshFixturesCount) : 0;
 
-  // Exact 4 Situations:
-  // A) Target reached before 50 selections -> complete & bookable ('ready')
-  // B) Target not reached, but 50-selection BangBet limit reached -> complete & bookable ('limit_50_reached')
-  // C) Fewer than 50 qualifying selections and target not reached -> 'partial' (honest actual odds, no forced picks)
-  // D) Zero qualifying selections -> 'empty'
+  // Quality-First & Hard Odds-Based Selection Limits:
+  // A) Target reached within maxLegs -> complete & bookable ('ready')
+  // B) Target NOT reached within maxLegs -> honest failure ('partial', bookable: false; never force weak legs or exceed limit)
+  // C) Zero qualifying selections -> 'empty'
   let status = 'empty';
   let complete = false;
   let bookable = false;
@@ -548,11 +568,6 @@ function build(cands, req = {}, opts = {}) {
     status = 'ready';
     complete = true;
     bookable = true;
-  } else if (target > 0 && !targetReached && limitReached50 && countReached) {
-    status = 'limit_50_reached';
-    complete = true;
-    bookable = true;
-    note = `Maximum ${MAX_TICKET_SELECTIONS} selections reached (combined odds ${total.toFixed(2)}; requested target ${target.toFixed(2)} not reached).`;
   } else if (target <= 0 && countReached) {
     status = 'ready';
     complete = true;
@@ -563,9 +578,11 @@ function build(cands, req = {}, opts = {}) {
     bookable = false;
     if (target > 0 && !targetReached) {
       const divNote = usedCtx.active && excludedExactRepeats > 0
-        ? ` (${excludedExactRepeats} previously confirmed-used selection(s) were excluded to diversify exposure.)`
+        ? ` (${excludedExactRepeats} confirmed-used selection(s) excluded)`
         : '';
-      note = `Supported selections reached ${total.toFixed(2)} odds across ${legs.length} selections; target ${target.toFixed(2)} not reached.${divNote}`;
+      note = limitReached
+        ? `Target odds ${target.toFixed(2)} could not be reached within the maximum ${maxLegs} selections using sufficiently supported picks (best achieved: ${total.toFixed(2)} across ${legs.length} selections)${divNote}.`
+        : `Only ${legs.length} sufficiently supported qualifying selections were available (combined odds ${total.toFixed(2)} < target ${target.toFixed(2)})${divNote}.`;
     } else if (!countReached) {
       note = `Only ${legs.length} selections were supported; ${requestedCount} were requested.`;
     }
@@ -606,7 +623,8 @@ function build(cands, req = {}, opts = {}) {
     status,
     note,
     pool: uniqueFixtureCount,
-    maxSelections: MAX_TICKET_SELECTIONS,
+    maxSelections: maxLegs,
+    maxSelectionsAllowed: maxLegs,
     targetReached,
     limitReached50,
     countReached,
@@ -622,6 +640,7 @@ module.exports = {
   build,
   bandFor,
   MAX_TICKET_SELECTIONS,
+  maxSelectionsForTarget,
   fixtureIdentityKey,
   fixtureIdentityKeys,
   selectionIdentityKey,

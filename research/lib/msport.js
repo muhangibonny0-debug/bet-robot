@@ -147,6 +147,16 @@ function extractTeamLastFive(lastXPayload, teamUid) {
   const finished = rawMatches.filter(isFinishedMatch);
   const last5 = [];
   let points = 0;
+  let scoredSum = 0;
+  let concededSum = 0;
+  let halfCount = 0;
+  let p1ForSum = 0;
+  let p1AgSum = 0;
+  let p2ForSum = 0;
+  let p2AgSum = 0;
+  let p1Wins = 0;
+  let p2Wins = 0;
+  let eitherHalfWins = 0;
   for (const m of finished.slice(0, 5)) {
     const ht = (m.teams && m.teams.home) || {};
     const at = (m.teams && m.teams.away) || {};
@@ -157,9 +167,32 @@ function extractTeamLastFive(lastXPayload, teamUid) {
     const ag = Number(m.result.away);
     const teamGoals = isHome ? hg : ag;
     const oppGoals = isHome ? ag : hg;
+    scoredSum += teamGoals;
+    concededSum += oppGoals;
     const outcome = teamGoals > oppGoals ? 'W' : (teamGoals === oppGoals ? 'D' : 'L');
     if (outcome === 'W') points += 3;
     else if (outcome === 'D') points += 1;
+
+    // Extract genuine 1H / 2H period scores ONLY when Sportradar periods.p1 is present (never fabricated)
+    let p1gf = null, p1ga = null, p2gf = null, p2ga = null;
+    const p1 = m.periods && m.periods.p1;
+    if (p1 && typeof p1.home === 'number' && typeof p1.away === 'number' && hg >= p1.home && ag >= p1.away) {
+      const h1 = p1.home, a1 = p1.away;
+      const h2 = hg - h1, a2 = ag - a1;
+      p1gf = isHome ? h1 : a1;
+      p1ga = isHome ? a1 : h1;
+      p2gf = isHome ? h2 : a2;
+      p2ga = isHome ? a2 : h2;
+      halfCount++;
+      p1ForSum += p1gf;
+      p1AgSum += p1ga;
+      p2ForSum += p2gf;
+      p2AgSum += p2ga;
+      if (p1gf > p1ga) p1Wins++;
+      if (p2gf > p2ga) p2Wins++;
+      if (p1gf > p1ga || p2gf > p2ga) eitherHalfWins++;
+    }
+
     last5.push({
       date: formatGismoDate(m.time || m._dt),
       homeTeam: String(ht.name || ht.mediumname || '').trim(),
@@ -177,12 +210,28 @@ function extractTeamLastFive(lastXPayload, teamUid) {
   const maxPoints = last5.length * 3;
   const formPct = Math.round((points / maxPoints) * 100);
   const formString = last5.map((x) => x.result).join('');
+  const halfStats = halfCount > 0 ? {
+    sampleSize: halfCount,
+    p1AvgFor: +(p1ForSum / halfCount).toFixed(2),
+    p1AvgAg: +(p1AgSum / halfCount).toFixed(2),
+    p2AvgFor: +(p2ForSum / halfCount).toFixed(2),
+    p2AvgAg: +(p2AgSum / halfCount).toFixed(2),
+    p1Wins,
+    p2Wins,
+    eitherHalfWins,
+    p1WinRate: +(p1Wins / halfCount).toFixed(3),
+    p2WinRate: +(p2Wins / halfCount).toFixed(3),
+    eitherHalfWinRate: +(eitherHalfWins / halfCount).toFixed(3),
+  } : null;
   return {
     teamName: String((data.team && data.team.name) || '').trim(),
     teamUid: Number(teamUid),
     count: last5.length,
     formString,
     formPct,
+    avgFor: +(scoredSum / last5.length).toFixed(2),
+    avgAg: +(concededSum / last5.length).toFixed(2),
+    halfStats,
     matches: last5,
   };
 }
@@ -396,6 +445,27 @@ function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, vers
 
   const available = status === 'complete' || status === 'partial';
 
+  // Build genuine goal & half-time scoring averages strictly from collected MSport matches (never fabricated)
+  const goals = (homeRecent && awayRecent && homeRecent.count >= 2 && awayRecent.count >= 2) ? {
+    hFor: homeRecent.avgFor,
+    hAg: homeRecent.avgAg,
+    aFor: awayRecent.avgFor,
+    aAg: awayRecent.avgAg,
+    ...(homeRecent.halfStats && awayRecent.halfStats && homeRecent.halfStats.sampleSize >= 2 && awayRecent.halfStats.sampleSize >= 2 ? {
+      p1HFor: homeRecent.halfStats.p1AvgFor,
+      p1HAg: homeRecent.halfStats.p1AvgAg,
+      p1AFor: awayRecent.halfStats.p1AvgFor,
+      p1AAg: awayRecent.halfStats.p1AvgAg,
+      p2HFor: homeRecent.halfStats.p2AvgFor,
+      p2HAg: homeRecent.halfStats.p2AvgAg,
+      p2AFor: awayRecent.halfStats.p2AvgFor,
+      p2AAg: awayRecent.halfStats.p2AvgAg,
+    } : {}),
+  } : null;
+  const halfStats = (homeRecent && homeRecent.halfStats) || (awayRecent && awayRecent.halfStats)
+    ? { home: (homeRecent && homeRecent.halfStats) || null, away: (awayRecent && awayRecent.halfStats) || null }
+    : null;
+
   return {
     source: 'msport-ordinary-h2h',
     view: 'H2H',
@@ -416,6 +486,8 @@ function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, vers
       home: homeRecent,
       away: awayRecent,
     },
+    ...(goals ? { goals } : {}),
+    ...(halfStats ? { halfStats } : {}),
     overallH2H: h2h ? h2h.overall : null,
     highestWin: h2h ? h2h.highestWin : null,
     lastFiveH2HMeetings: h2h ? h2h.lastFiveMeetings : [],

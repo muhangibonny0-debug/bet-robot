@@ -246,13 +246,16 @@ test('Req 4: Accurate ticket-building progress (1%-99% while building, genuine E
   assert.equal(pDone.estimatedRemainingSec, 0);
 });
 
-test('Req 6: Strict 14-market football allowlist completely rejects ALL 1H/2H Over/Under variations', () => {
+test('Req 6: Strict 12-market football allowlist completely rejects ALL Over/Under variations (FT, 1H, 2H, Team Totals)', () => {
   const approvedMarkets = require('../lib/approved_markets');
   const analyze = require('../lib/analyze');
 
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 12);
   assert.equal(approvedMarkets.isApprovedMarketId('first_half_total'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('second_half_total'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('total_goals'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('home_team_total'), false);
+  assert.equal(approvedMarkets.isApprovedMarketId('away_team_total'), false);
 
   const ev = { home: 'Arsenal FC', away: 'Chelsea FC', league: 'England - Premier League', sport: 'football' };
   const prohibited = [
@@ -267,17 +270,20 @@ test('Req 6: Strict 14-market football allowlist completely rejects ALL 1H/2H Ov
     ['2nd half - total', 'Over 1.5'],
     ['Second half - total', 'Under 1.5'],
     ['2H Total', 'Over 1.5'],
+    ['Total', 'Over 2.5'],
+    ['Total', 'Under 3.5'],
+    ['Arsenal FC total', 'Over 1.5'],
   ];
   for (const [title, label] of prohibited) {
     const res = approvedMarkets.matchApprovedMarket(title, label, ev);
-    assert.equal(res.approved, false, `Must reject prohibited half-time total: "${title}" / "${label}"`);
+    assert.equal(res.approved, false, `Must reject disabled Over/Under market: "${title}" / "${label}"`);
   }
 
-  // Full-time Total Over/Under remains approved
-  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Over 2.5', ev).approved, true);
-  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Under 3.5', ev).approved, true);
+  // Non-O/U markets (Double Chance, 1x2 Home/Away) remain approved
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', ev).approved, true);
+  assert.equal(approvedMarkets.matchApprovedMarket('1x2', '1', ev).approved, true);
 
-  // Even when full 1H/2H stats are supplied, analyze.candidates MUST reject all 1H/2H totals
+  // Even when full stats are supplied, analyze.candidates MUST reject all Over/Under markets
   const fullEv = {
     ...ev,
     stats: {
@@ -292,13 +298,13 @@ test('Req 6: Strict 14-market football allowlist completely rejects ALL 1H/2H Ov
       { i: 0, title: '1st half - total', label: 'Under 0.5', odds: 2.50 },
       { i: 1, title: '1st half - total', label: 'Over 0.5', odds: 1.32 },
       { i: 2, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
-      { i: 3, title: '2nd half - total', label: 'Under 1.5', odds: 1.80 },
-      { i: 4, title: 'Total', label: 'Over 1.5', odds: 1.24 },
+      { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.24 },
+      { i: 4, title: 'Double chance', label: '1X', odds: 1.18 },
     ],
   };
   const cands = analyze.candidates(fullEv, { sports: ['football'] });
   assert.equal(cands.length, 1);
-  assert.equal(cands[0].approvedMarketId, 'total_goals');
+  assert.equal(cands[0].approvedMarketId, 'double_chance');
 });
 
 test('Req 7: Domestic cup competitions excluded globally while preserving domestic leagues and international tournaments; unclassified flagged & excluded', () => {

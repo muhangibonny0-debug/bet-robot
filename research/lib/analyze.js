@@ -435,6 +435,16 @@ function detectTeamSide(rawText, ev) {
 function semanticFromApprovedMatch(apMatch) {
   if (!apMatch || !apMatch.approved) return null;
   switch (apMatch.approvedMarketId) {
+    case 'match_result_1x2':
+      if (apMatch.side !== 'H' && apMatch.side !== 'A') return null;
+      return {
+        kind: 'win',
+        family: 'match_result_1x2',
+        approvedMarketId: 'match_result_1x2',
+        period: 'ft',
+        side: apMatch.side,
+        canonicalOutcome: apMatch.canonicalOutcome,
+      };
     case 'double_chance':
       return {
         kind: 'dc',
@@ -465,18 +475,6 @@ function semanticFromApprovedMatch(apMatch) {
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'total_goals':
-      return {
-        kind: 'threshold',
-        family: 'total_goals',
-        approvedMarketId: 'total_goals',
-        domain: 'goal',
-        period: 'ft',
-        teamScope: 'match',
-        dir: apMatch.dir,
-        line: apMatch.line,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
     case 'btts':
       return {
         kind: 'btts',
@@ -485,21 +483,6 @@ function semanticFromApprovedMatch(apMatch) {
         period: 'ft',
         side: apMatch.yesNo || apMatch.side,
         yesNo: apMatch.yesNo || apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'home_team_total':
-    case 'away_team_total':
-      return {
-        kind: 'threshold',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        domain: 'goal',
-        period: 'ft',
-        teamScope: apMatch.teamSide,
-        teamSide: apMatch.teamSide,
-        selectedTeam: apMatch.selectedTeam,
-        dir: apMatch.dir,
-        line: apMatch.line,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     case 'home_score_both_halves':
@@ -1210,6 +1193,67 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
   return null;
 }
 
+function buildLegMsportStatsSnapshot(ev) {
+  const st = (ev && ev.stats) || {};
+  const l5 = st.lastFiveMatches || {};
+  const mapRecent = (rec, fallbackForm) => {
+    const rawMatches = rec && Array.isArray(rec.matches) ? rec.matches.slice(0, 5) : [];
+    const matches = rawMatches.map((m) => ({
+      date: String(m.date || ''),
+      opponent: String(m.opponent || ''),
+      venue: String(m.venue || ''),
+      score: String(m.score || ''),
+      result: String(m.result || ''),
+      competition: String(m.competition || ''),
+    }));
+    const form = String((rec && rec.formString) || fallbackForm || matches.map((m) => m.result).join('') || '').slice(0, 5);
+    return {
+      count: matches.length,
+      form,
+      formPct: rec && rec.formPct != null ? Number(rec.formPct) : null,
+      order: 'newest_to_oldest',
+      matches,
+    };
+  };
+  const lp = st.leaguePosition || {};
+  const mapStanding = (s, fallbackPos) => {
+    if (s && Number.isFinite(Number(s.position)) && Number(s.position) > 0) {
+      return {
+        position: Number(s.position),
+        points: s.points != null && Number.isFinite(Number(s.points)) ? Number(s.points) : null,
+        played: s.played != null && Number.isFinite(Number(s.played)) ? Number(s.played) : null,
+        totalTeams: lp.totalTeams != null && Number.isFinite(Number(lp.totalTeams)) ? Number(lp.totalTeams) : null,
+        competition: String(lp.competition || (ev && ev.league) || ''),
+      };
+    }
+    if (fallbackPos != null && Number.isFinite(Number(fallbackPos)) && Number(fallbackPos) > 0) {
+      return {
+        position: Number(fallbackPos),
+        points: null,
+        played: null,
+        totalTeams: lp.totalTeams != null && Number.isFinite(Number(lp.totalTeams)) ? Number(lp.totalTeams) : null,
+        competition: String(lp.competition || (ev && ev.league) || ''),
+      };
+    }
+    return null;
+  };
+  return {
+    source: String(st.source || 'msport-ordinary-h2h'),
+    retrievedAt: st.retrievedAt || null,
+    status: String(st.status || (st.available ? 'complete' : 'unavailable')),
+    home: {
+      team: String((ev && ev.home) || ''),
+      lastFive: mapRecent(l5.home, st.homeForm),
+      standing: mapStanding(lp.home, st.homePos),
+    },
+    away: {
+      team: String((ev && ev.away) || ''),
+      lastFive: mapRecent(l5.away, st.awayForm),
+      standing: mapStanding(lp.away, st.awayPos),
+    },
+  };
+}
+
 function candidates(ev, req) {
   const out = [];
   const st = ev.stats || {};
@@ -1424,6 +1468,7 @@ function candidates(ev, req) {
       requiresHighOddsVerification: m.odds >= HIGH_ODDS_THRESHOLD,
       reason: res.why,
       facts: profile.facts,
+      msportStats: buildLegMsportStatsSnapshot(ev),
     };
     out.push(cand);
   }

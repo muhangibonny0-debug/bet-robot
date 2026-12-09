@@ -1,0 +1,243 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const approvedMarkets = require('../lib/approved_markets');
+const analyze = require('../lib/analyze');
+const ticket = require('../lib/ticket');
+const poolLedger = require('../lib/pool_ledger');
+const msport = require('../lib/msport');
+const leaguePriority = require('../lib/league_priority');
+const perf = require('../lib/performance_tracker');
+
+test('Upgrade 1 & 2: Hard odds-based max selections per ticket (<50->10, 50..100->17, >100..200->25) and honest failure when unmet', () => {
+  assert.equal(poolLedger.MASTER_POOL_MAX_CAPACITY, 200);
+  assert.equal(ticket.maxSelectionsForTarget(20), 10);
+  assert.equal(ticket.maxSelectionsForTarget(49.99), 10);
+  assert.equal(ticket.maxSelectionsForTarget(50), 17);
+  assert.equal(ticket.maxSelectionsForTarget(100), 17);
+  assert.equal(ticket.maxSelectionsForTarget(101), 25);
+  assert.equal(ticket.maxSelectionsForTarget(200), 25);
+
+  // Build 30 qualifying Double Chance candidates at @1.25 each (1.25^10 = 9.31 < 40, 1.25^17 = 44.4 < 80, 1.25^25 = 264.7 >= 150)
+  const cands = Array.from({ length: 30 }, (_, i) => ({
+    evKey: `f:${i + 1}`,
+    fixtureId: 9000 + i,
+    sport: 'football',
+    home: `Home${i + 1}`,
+    away: `Away${i + 1}`,
+    league: 'England - Premier League',
+    market: 'Double chance',
+    outcome: '1X',
+    approvedMarketId: 'double_chance',
+    canonicalOutcome: '1X',
+    odds: 1.25,
+    p: 0.84,
+    confidenceScore: 0.85,
+    score: 0.82 - i * 0.001,
+    ts: 1e12 + i * 1000,
+  }));
+
+  // Target 40 (<50): max 10 legs -> 1.25^10 = 9.31 < 40 -> honest failure, NEVER exceeds 10 legs!
+  const r40 = ticket.build(cands, { target: 40 });
+  assert.ok(r40.legs.length <= 10, `must never exceed 10 legs for target < 50, got ${r40.legs.length}`);
+  assert.equal(r40.status, 'partial');
+  assert.equal(r40.bookable, false);
+
+  // Target 8 (<50): 1.25^10 = 9.31 >= 8 -> succeeds within 10 legs!
+  const r8 = ticket.build(cands, { target: 8 });
+  assert.ok(r8.legs.length <= 10);
+  assert.equal(r8.status, 'ready');
+  assert.equal(r8.bookable, true);
+
+  // Target 80 (50..100): max 17 legs -> 1.25^17 = 44.4 < 80 -> honest failure, NEVER exceeds 17 legs!
+  const r80 = ticket.build(cands, { target: 80 });
+  assert.ok(r80.legs.length <= 17, `must never exceed 17 legs for target 50..100, got ${r80.legs.length}`);
+  assert.equal(r80.status, 'partial');
+  assert.equal(r80.bookable, false);
+
+  // Target 150 (>100..200): max 25 legs -> 1.25^23 = 169.4 >= 150 -> succeeds within 25 legs!
+  const r150 = ticket.build(cands, { target: 150 });
+  assert.ok(r150.legs.length <= 25, `must never exceed 25 legs for target >100..200, got ${r150.legs.length}`);
+  assert.equal(r150.status, 'ready');
+  assert.equal(r150.bookable, true);
+});
+
+test('Upgrade 4 & 5: All Over/Under markets disabled; Double Chance, 1x2 Home/Away, and Win Either Half restored & verified', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 12);
+  const ev = { home: 'Arsenal FC', away: 'Chelsea FC', league: 'England - Premier League', sport: 'football' };
+
+  // ALL Over/Under markets MUST be rejected
+  const disabledOU = [
+    ['Total', 'Over 1.5'],
+    ['Total', 'Under 3.5'],
+    ['Total goals', 'Over 2.5'],
+    ['Arsenal FC total', 'Over 1.5'],
+    ['Chelsea FC total', 'Under 1.5'],
+    ['1st half - total', 'Over 0.5'],
+    ['1st half - total', 'Under 0.5'],
+    ['2nd half - total', 'Over 0.5'],
+    ['2nd half - total', 'Under 1.5'],
+  ];
+  for (const [title, label] of disabledOU) {
+    const res = approvedMarkets.matchApprovedMarket(title, label, ev);
+    assert.equal(res.approved, false, `Must reject disabled O/U market "${title}" / "${label}"`);
+  }
+
+  // Restored 1x2 (Home Team to Win & Away Team to Win — NEVER Draw)
+  const hWin = approvedMarkets.matchApprovedMarket('1x2', '1', ev);
+  const aWin = approvedMarkets.matchApprovedMarket('Match Result', 'Chelsea FC', ev);
+  const xDraw = approvedMarkets.matchApprovedMarket('1x2', 'X', ev);
+  assert.equal(hWin.approved, true);
+  assert.equal(hWin.approvedMarketId, 'match_result_1x2');
+  assert.equal(hWin.side, 'H');
+  assert.equal(aWin.approved, true);
+  assert.equal(aWin.approvedMarketId, 'match_result_1x2');
+  assert.equal(aWin.side, 'A');
+  assert.equal(xDraw.approved, false);
+
+  // Double Chance (all BangBet label formats including slashes)
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', ev).canonicalOutcome, '1X');
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Home/Draw', ev).canonicalOutcome, '1X');
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Draw/Away', ev).canonicalOutcome, 'X2');
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Arsenal FC / Chelsea FC', ev).canonicalOutcome, '12');
+
+  // Team to Win Either Half
+  const wehH = approvedMarkets.matchApprovedMarket('Arsenal FC to win either half', 'Yes', ev);
+  const wehA = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'No', ev);
+  assert.equal(wehH.approved, true);
+  assert.equal(wehH.approvedMarketId, 'home_win_either_half');
+  assert.equal(wehA.approved, true);
+  assert.equal(wehA.approvedMarketId, 'away_win_either_half');
+});
+
+test('Upgrade 7: Domestic cups excluded globally; domestic leagues + UEFA Champions/Europa/Conference League retained', () => {
+  for (const cup of ['England - FA Cup', 'England - Carabao Cup', 'Belgium - Beker van België', 'Spain - Copa del Rey', 'Germany - DFB-Pokal']) {
+    const c = leaguePriority.classifyCompetition({ league: cup, sport: 'football' });
+    assert.equal(c.type, 'domestic_cup');
+    assert.equal(c.allowed, false);
+  }
+  for (const allowed of ['UEFA Champions League', 'UEFA Europa League', 'UEFA Conference League', 'England - Premier League', 'Spain - LaLiga']) {
+    const c = leaguePriority.classifyCompetition({ league: allowed, sport: 'football' });
+    assert.equal(c.allowed, true, `Expected allowed for ${allowed}`);
+  }
+  const unc = leaguePriority.classifyCompetition({ league: 'Obscure Exhibition Series', sport: 'football' });
+  assert.equal(unc.allowed, false);
+});
+
+test('Upgrade 8: Genuine MSport last-5, half-time periods.p1, and league standings flow intact into candidate msportStats', () => {
+  const mkMatch = (hUid, aUid, hName, aName, hg, ag, h1, a1, comp) => ({
+    teams: { home: { uid: hUid, name: hName }, away: { uid: aUid, name: aName } },
+    result: { home: hg, away: ag },
+    periods: { p1: { home: h1, away: a1 } },
+    status: { name: 'Ended' },
+    tournament: { name: comp },
+    time: { uts: 1796000000 },
+  });
+
+  const stats = msport.parseOrdinaryH2HData({
+    matchInfo: { doc: [{ data: { match: { _id: 77701, _seasonid: 500, teams: { home: { uid: 10, name: 'Arsenal FC' }, away: { uid: 20, name: 'Everton FC' } } } } }] },
+    liveTable: {
+      doc: [{
+        data: {
+          _id: 500, name: 'Premier League', year: '26/27',
+          tables: [{
+            tablerows: [
+              { team: { uid: 10 }, pos: 1, total: 18, pointsTotal: 45 },
+              { team: { uid: 20 }, pos: 16, total: 18, pointsTotal: 15 },
+            ],
+          }],
+        },
+      }],
+    },
+    homeLastX: {
+      doc: [{
+        data: {
+          team: { name: 'Arsenal FC' },
+          matches: [
+            mkMatch(10, 31, 'Arsenal FC', 'Leeds', 3, 0, 2, 0, 'Premier League'),
+            mkMatch(32, 10, 'Wolves', 'Arsenal FC', 0, 2, 0, 1, 'Premier League'),
+            mkMatch(10, 33, 'Arsenal FC', 'Brentford', 2, 1, 1, 0, 'Premier League'),
+            mkMatch(10, 34, 'Arsenal FC', 'Fulham', 3, 1, 1, 0, 'Premier League'),
+            mkMatch(35, 10, 'Burnley', 'Arsenal FC', 0, 2, 0, 1, 'Premier League'),
+          ],
+        },
+      }],
+    },
+    awayLastX: {
+      doc: [{
+        data: {
+          team: { name: 'Everton FC' },
+          matches: [
+            mkMatch(20, 41, 'Everton FC', 'Brighton', 0, 2, 0, 1, 'Premier League'),
+            mkMatch(42, 20, 'Newcastle', 'Everton FC', 3, 0, 2, 0, 'Premier League'),
+            mkMatch(20, 43, 'Everton FC', 'Villa', 1, 1, 0, 1, 'Premier League'),
+          ],
+        },
+      }],
+    },
+    versusRecent: null,
+    fixture: { matchId: 77701, home: 'Arsenal FC', away: 'Everton FC' },
+  });
+
+  // Verify genuine half-time stats were extracted from periods.p1 without fabrication
+  assert.ok(stats.goals && stats.goals.p1HFor > 0);
+  assert.ok(stats.halfStats && stats.halfStats.home.eitherHalfWinRate === 1);
+
+  const ev = {
+    key: 'football:77701', matchId: 77701, sport: 'football', home: 'Arsenal FC', away: 'Everton FC', league: 'England - Premier League', ts: 1e12,
+    stats,
+    markets: [
+      { i: 0, title: '1x2', label: '1', odds: 1.35 },
+      { i: 1, title: 'Double chance', label: '1X', odds: 1.12 },
+      { i: 2, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.24 },
+      { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.20 }, // MUST be rejected
+    ],
+  };
+
+  const cands = analyze.candidates(ev, { sports: ['football'] });
+  const ids = new Set(cands.map((c) => c.approvedMarketId));
+  assert.ok(ids.has('match_result_1x2'), '1x2 Home Win must evaluate');
+  assert.ok(ids.has('double_chance'), 'Double Chance must evaluate');
+  assert.ok(ids.has('home_win_either_half'), 'Win Either Half must evaluate using real MSport periods.p1');
+  assert.equal(ids.has('total_goals'), false, 'Total Over/Under must be rejected');
+
+  // Verify genuine msportStats snapshot attached to leg
+  const ms = cands[0].msportStats;
+  assert.ok(ms);
+  assert.equal(ms.home.lastFive.count, 5);
+  assert.equal(ms.home.lastFive.form, 'WWWWW');
+  assert.equal(ms.home.standing.position, 1);
+  assert.equal(ms.home.standing.points, 45);
+  assert.equal(ms.away.lastFive.count, 3, 'Must report exact 3 available matches without fabricating 5');
+  assert.equal(ms.away.lastFive.form, 'LLD');
+  assert.equal(ms.away.standing.position, 16);
+  assert.equal(ms.away.standing.points, 15);
+});
+
+test('Upgrade 9: Historical performance & probability calibration tracker records picks, ROI, Brier score, and small-sample warnings', () => {
+  const ledger = [];
+  const r1 = perf.recordSelection(ledger, {
+    ticketId: 't1', fixtureId: 101, home: 'Arsenal', away: 'Everton', league: 'Premier League',
+    approvedMarketId: 'double_chance', market: 'Double chance', outcome: '1X',
+    odds: 1.30, estimatedProbability: 0.80, status: 'pending',
+  });
+  const r2 = perf.recordSelection(ledger, {
+    ticketId: 't1', fixtureId: 102, home: 'Real Madrid', away: 'Getafe', league: 'LaLiga',
+    approvedMarketId: 'match_result_1x2', market: '1x2', outcome: '1',
+    odds: 1.50, estimatedProbability: 0.72, status: 'pending',
+  });
+  perf.settleSelection(ledger, r1.id, { actualResult: '2-0', status: 'win' });
+  perf.settleSelection(ledger, r2.id, { actualResult: '1-1', status: 'loss' });
+
+  const rep = perf.evaluatePerformance(ledger);
+  assert.equal(rep.overall.totalSettled, 2);
+  assert.equal(rep.overall.wins, 1);
+  assert.equal(rep.overall.losses, 1);
+  assert.equal(rep.overall.winRate, 0.5);
+  assert.equal(rep.overall.flatStakeProfitUnits, -0.7); // +0.30 - 1.00
+  assert.equal(rep.overall.sampleSufficient, false);
+  assert.match(rep.overall.calibrationWarning, /Small sample/);
+  assert.ok(rep.byCategory.double_chance.wins === 1);
+  assert.ok(rep.byCategory.match_result_1x2.losses === 1);
+});

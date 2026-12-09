@@ -24,11 +24,12 @@ const path = require('path');
 const { norm } = require('./util');
 const dates = require('./dates');
 const { competitionKeyForEvent } = require('./league_priority');
+const { maxSelectionsForTarget } = require('./ticket');
 
 const DEFAULT_RESERVATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MASTER_POOL_MAX_CAPACITY = 200;
 const DEFAULT_MAX_PER_COMPETITION = 5;
-const MAX_TICKET_SELECTIONS = 50;
+const MAX_TICKET_SELECTIONS = 25;
 const POOL_SCHEMA_VERSION = 2;
 
 const CANDIDATE_STATUS = Object.freeze({
@@ -399,6 +400,7 @@ function buildRankedFixturePool({
       reason: String(c.reason || '').slice(0, 220),
       facts: Array.isArray(c.facts) ? c.facts.slice(0, 6) : String(c.facts || '').slice(0, 220),
       highOddsVerification: c.highOddsVerification || null,
+      ...(c.msportStats ? { msportStats: c.msportStats } : {}),
     };
     g.cands.push(compactCand);
   }
@@ -705,6 +707,7 @@ function poolEntryToLeg(entry) {
     confidenceScore: entry.confidenceScore != null ? entry.confidenceScore : (c0.confidenceScore || 0.7),
     score: entry.qualityScore != null ? entry.qualityScore : (c0.score || 0.6),
     reason: entry.statisticalAnalysis || c0.reason || '',
+    msportStats: entry.msportStats || c0.msportStats || null,
     poolPosition: entry.poolPosition,
   };
 }
@@ -731,7 +734,8 @@ async function selectSequentialTicketFromPool(pool, {
   }
   const jid = String(jobId || `job_${nowMs}`);
   const target = Math.max(0, Number(targetOdds) || 0);
-  const capLegs = Math.max(1, Math.min(MAX_TICKET_SELECTIONS, Number(maxSelections) || MAX_TICKET_SELECTIONS));
+  const oddsBasedCap = target > 0 ? maxSelectionsForTarget(target) : MAX_TICKET_SELECTIONS;
+  const capLegs = Math.max(1, Math.min(oddsBasedCap, Number(maxSelections) || oddsBasedCap));
 
   pruneExpiredReservations(pool, nowMs);
   refreshCandidateExpirations(pool, nowMs);
@@ -887,18 +891,27 @@ async function selectSequentialTicketFromPool(pool, {
 
   const totalOdds = selectedLegs.length ? Math.round(runningOdds * 10000) / 10000 : 0;
   const targetReached = target > 0 ? runningOdds >= target : selectedLegs.length > 0;
-  const limitReached50 = selectedLegs.length >= MAX_TICKET_SELECTIONS;
+  const limitReached = selectedLegs.length >= capLegs;
+  const limitReached50 = false;
+  const ok = selectedLegs.length > 0 && (targetReached || target <= 0);
   const status = !selectedLegs.length
     ? 'empty'
-    : (targetReached ? 'ready' : (limitReached50 ? 'limit_50_reached' : 'partial'));
+    : (targetReached ? 'ready' : 'partial');
+
+  // Quality-first rule: if target was not reached within the odds-based max selections limit,
+  // release reservations and return an honest failure (never force a partial ticket).
+  if (!ok && reservedKeys.length) {
+    releaseJobReservation(pool, jid, nowMs);
+  }
 
   return {
-    ok: selectedLegs.length > 0 && (targetReached || limitReached50 || target <= 0),
+    ok,
     status,
-    stopReason,
+    stopReason: !ok && limitReached ? 'max_selections_limit_reached' : stopReason,
+    maxSelectionsAllowed: capLegs,
     startCursor,
     legs: selectedLegs,
-    reservedKeys,
+    reservedKeys: ok ? reservedKeys : [],
     totalOdds,
     targetOdds: target,
     targetReached,
