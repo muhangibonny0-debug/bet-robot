@@ -855,7 +855,7 @@ async function selectSequentialTicketFromPool(pool, {
 
     // 4. Recheck exact market & selection on BangBet + refresh current odds
     let currentOdds = Number(entry.odds);
-    const dynamicFloor = Math.max(1.25, Math.min(neededPerLeg * 0.96, 2.25));
+    const dynamicFloor = Math.max(1.25, Math.min(neededPerLeg, 2.35));
     if (target > 0 && currentOdds < dynamicFloor && neededPerLeg >= 1.32) {
       let strongerRemaining = 0;
       for (let j = idx + 1; j < pool.fixtures.length; j++) {
