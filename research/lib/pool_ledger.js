@@ -824,16 +824,17 @@ async function selectSequentialTicketFromPool(pool, {
     }
 
     // 3b. Quality-first pace check across this fixture's verified qualifying candidates:
-    // Never waste a slot on an ultra-low @1.07-@1.18 filler when the same fixture has a stronger
-    // verified qualifying market (e.g. 1x2, Double Chance, Draw No Bet, Win Either Half) OR
-    // when later unused fixtures in the pool offer stronger qualifying non-filler picks.
+    // Never waste a slot on a low-odds @1.25-@1.30 pick when the same fixture has a stronger
+    // verified qualifying market (e.g. 1x2 Home/Away, Win Either Half, Double Chance) OR
+    // when later unused fixtures in the 200-match pool offer stronger verified picks that keep
+    // pace with the requested target within the hard leg cap (10 / 17 / 25).
     const remainingSlots = Math.max(1, capLegs - selectedLegs.length);
     const neededPerLeg = (target > 0 && runningOdds < target)
       ? Math.pow(target / runningOdds, 1 / remainingSlots)
       : 1.0;
     let activeCand = (Array.isArray(entry.bestCandidates) && entry.bestCandidates[0]) || null;
     if (target > 0 && Array.isArray(entry.bestCandidates) && entry.bestCandidates.length > 1) {
-      const paceFloor = Math.max(1.22, Math.min(neededPerLeg, 1.65));
+      const paceFloor = Math.max(1.25, Math.min(neededPerLeg, 2.40));
       const paceMatches = entry.bestCandidates
         .filter((bc) => bc && Number(bc.odds) >= paceFloor && Number(bc.odds) <= 4.0)
         .sort((a, b) => (Number(b.p) || 0) - (Number(a.p) || 0));
@@ -854,18 +855,19 @@ async function selectSequentialTicketFromPool(pool, {
 
     // 4. Recheck exact market & selection on BangBet + refresh current odds
     let currentOdds = Number(entry.odds);
-    if (target > 0 && currentOdds < 1.22 && neededPerLeg >= 1.32) {
+    const dynamicFloor = Math.max(1.25, Math.min(neededPerLeg * 0.96, 2.25));
+    if (target > 0 && currentOdds < dynamicFloor && neededPerLeg >= 1.32) {
       let strongerRemaining = 0;
       for (let j = idx + 1; j < pool.fixtures.length; j++) {
         const fut = pool.fixtures[j];
         if (!fut || fut.assigned || fut.consumed || fut.stale || !fut.eligible) continue;
         const futBest = Array.isArray(fut.bestCandidates)
-          ? Math.max(...fut.bestCandidates.map((bc) => Number(bc && bc.odds) || 0), Number(fut.odds) || 0)
+          ? Math.max(...fut.bestCandidates.filter((bc) => bc && Number(bc.odds) <= 4.0).map((bc) => Number(bc.odds) || 0), Number(fut.odds) || 0)
           : (Number(fut.odds) || 0);
-        if (futBest >= 1.22) strongerRemaining++;
+        if (futBest >= dynamicFloor) strongerRemaining++;
       }
       if (strongerRemaining >= remainingSlots) {
-        skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'ultra_low_filler_deferred' });
+        skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'low_pace_deferred_for_stronger_pool_candidates' });
         continue;
       }
     }

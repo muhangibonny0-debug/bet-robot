@@ -206,3 +206,72 @@ test('Odds-Based Hard Selection Limits (10 / 17 / 25) and MSport H2H Unavailable
   assert.equal(snapNoH2h.h2h.totalMeetings, 0);
   assert.equal(snapNoH2h.h2h.homeWins, null);
 });
+
+test('Regression: Target 50 succeeds within 10 legs by deferring @1.26 picks when verified @1.55+ 1x2/WEH picks exist in pool', async () => {
+  const poolLedger = require('../lib/pool_ledger');
+  const dates = require('../lib/dates');
+  const nowMs = Date.UTC(2026, 11, 12, 9, 0, 0);
+  const ds = dates.resolveDateScope({ sports: ['football'], scope: 'today' }, nowMs);
+  const idInfo = poolLedger.computePoolIdentity({ sports: ['football'], scope: 'today' }, ds, 1);
+
+  const cands = [];
+  // First 15 fixtures only have @1.27 Double Chance (1.27^10 = 10.9 < 50!)
+  for (let i = 0; i < 15; i++) {
+    const comp = Math.floor(i / 4) + 1;
+    cands.push({
+      evKey: `football:${70000 + i}`,
+      fixtureId: 70000 + i,
+      sport: 'football',
+      country: `CountryL${comp}`,
+      league: `LeagueL${comp}`,
+      home: `LowH${i}`,
+      away: `LowA${i}`,
+      ts: nowMs + (i + 3) * 3600000,
+      market: 'Double chance',
+      outcome: '1X',
+      approvedMarketId: 'double_chance',
+      canonicalOutcome: '1X',
+      period: 'ft',
+      odds: 1.27,
+      p: 0.84,
+      score: 0.90 - i * 0.001,
+    });
+  }
+  // Next 15 fixtures have verified @1.60 1x2 Home Win (1.60^9 = 68.7 >= 50!)
+  for (let i = 0; i < 15; i++) {
+    const comp = Math.floor(i / 4) + 10;
+    cands.push({
+      evKey: `football:${71000 + i}`,
+      fixtureId: 71000 + i,
+      sport: 'football',
+      country: `CountryS${comp}`,
+      league: `LeagueS${comp}`,
+      home: `StrongH${i}`,
+      away: `StrongA${i}`,
+      ts: nowMs + (i + 3) * 3600000,
+      market: '1x2',
+      outcome: '1',
+      approvedMarketId: 'match_result_1x2',
+      canonicalOutcome: 'H',
+      period: 'ft',
+      odds: 1.60,
+      p: 0.72,
+      score: 0.82 - i * 0.001,
+    });
+  }
+
+  const pool = poolLedger.buildMasterResearchPool({
+    poolIdentity: idInfo,
+    qualifyingCandidates: cands,
+    nowMs,
+  });
+
+  const sel = await poolLedger.selectSequentialTicketFromPool(pool, {
+    jobId: 'target_50_pace_fix',
+    targetOdds: 50,
+    nowMs,
+  });
+  assert.equal(sel.ok, true, `Target 50 should succeed using verified @1.60 picks instead of failing at 12.64 (got status=${sel.status}, odds=${sel.totalOdds})`);
+  assert.ok(sel.legs.length <= 10, `Must obey 10-leg cap (got ${sel.legs.length})`);
+  assert.ok(sel.totalOdds >= 50, `Combined odds ${sel.totalOdds} must reach target 50`);
+});
