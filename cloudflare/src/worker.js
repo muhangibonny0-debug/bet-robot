@@ -257,7 +257,6 @@ export async function computePoolIdentityWorker(params = {}, poolVersion = 1, no
   const version = Math.max(1, Number(poolVersion) || 1);
   const baseCanonical = JSON.stringify({
     sports,
-    scope: bounds.scope,
     startDate: bounds.startDate,
     endDate: bounds.endDate,
     timezone: bounds.timezone,

@@ -56,8 +56,8 @@ const SPORT_GUIDES = {
   basketball: `
 PERMANENT BASKETBALL STATISTICAL KNOWLEDGE GUIDE
 - NEVER apply football goal or Poisson assumptions to basketball.
-- Basketball scoring is high-volume (typically 70-130 points per team) and follows Normal-like point totals and margins.
-- Always distinguish Regulation Time (4 quarters, draw possible in 1X2 Regulation) from Full Game including Overtime (Winner incl. OT, Total incl. OT, Handicap incl. OT, Team Total incl. OT).
+- STRICT BASKETBALL MARKET ALLOWLIST: ONLY "Either team to win" (Winner incl. overtime / Moneyline — Home or Away).
+- NO Over/Under markets, NO Handicap/Spread markets, NO Team Totals, NO Draw.
 - Key evidence: team points scored/conceded averages, recent home/away form, win strength, head-to-head margins, and sample size.
 - Return noSelection: true if scoring averages or form are missing/contradictory.
 `,

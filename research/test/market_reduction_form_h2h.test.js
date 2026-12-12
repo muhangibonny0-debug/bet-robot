@@ -187,14 +187,81 @@ test('Form-Based Fixture Selection: Malaga vs Barcelona qualifies; Kortrijk vs L
   assert.match(melbourneNewcastle.rejected, /neither team has a recent win/);
 });
 
-test('Odds-Based Hard Selection Limits (10 / 17 / 25) and MSport H2H Unavailable Handling', () => {
-  assert.equal(ticket.maxSelectionsForTarget(20), 10);
-  assert.equal(ticket.maxSelectionsForTarget(49.9), 10);
-  assert.equal(ticket.maxSelectionsForTarget(50), 10);
-  assert.equal(ticket.maxSelectionsForTarget(50.1), 17);
-  assert.equal(ticket.maxSelectionsForTarget(100), 17);
-  assert.equal(ticket.maxSelectionsForTarget(100.1), 25);
-  assert.equal(ticket.maxSelectionsForTarget(200), 25);
+test('No unauthorized 10/17/25 caps (50 max only), min odds 1.20, basketball win-only, same-day pool reuse, and 3-ticket zero-repeat separation', async () => {
+  const poolLedger = require('../lib/pool_ledger');
+  const sportMarkets = require('../lib/sport_markets');
+
+  // 1. Only 50-selection BangBet max — NO 10/17/25 caps
+  assert.equal(ticket.maxSelectionsForTarget(20), 50);
+  assert.equal(ticket.maxSelectionsForTarget(50), 50);
+  assert.equal(ticket.maxSelectionsForTarget(100), 50);
+  assert.equal(ticket.maxSelectionsForTarget(200), 50);
+  assert.equal(analyze.CFG.minFootballOdds, 1.20);
+  assert.equal(analyze.CFG.minOdds, 1.20);
+
+  // 2. Basketball: ONLY either team to win (NO Over/Under, NO Handicap, NO Draw)
+  const bbEv = { home: 'Los Angeles Lakers', away: 'Boston Celtics', sport: 'basketball' };
+  assert.deepEqual(sportMarkets.getApprovedIdsForSport('basketball'), ['bb_winner_ot']);
+  assert.equal(sportMarkets.matchSportMarket('basketball', 'Winner (incl. overtime)', 'Los Angeles Lakers', bbEv).approved, true);
+  assert.equal(sportMarkets.matchSportMarket('basketball', 'Total (incl. overtime)', 'Over 215.5', bbEv).approved, false);
+  assert.equal(sportMarkets.matchSportMarket('basketball', 'Handicap (incl. overtime)', 'Lakers -4.5', bbEv).approved, false);
+  assert.equal(sportMarkets.matchSportMarket('basketball', '1X2', 'Draw', bbEv).approved, false);
+
+  // 3. Same-day pool reuse: 'today' and 'date' for same Kampala date produce IDENTICAL baseKey
+  const idToday = poolLedger.computePoolIdentity({ sports: ['football'], scope: 'today' }, { scope: 'today', startDate: '2026-12-12', endDate: '2026-12-12', timezone: 'Africa/Kampala' }, 1);
+  const idDate = poolLedger.computePoolIdentity({ sports: ['football'], scope: 'date' }, { scope: 'date', startDate: '2026-12-12', endDate: '2026-12-12', timezone: 'Africa/Kampala' }, 1);
+  assert.equal(idToday.baseKey, idDate.baseKey);
+
+  // 4. Ticket > 10 selections succeeds cleanly + 3 consecutive tickets share ZERO repeated fixtures
+  const nowMs = Date.UTC(2026, 11, 12, 9, 0, 0);
+  const cands = [];
+  for (let i = 0; i < 45; i++) {
+    const comp = Math.floor(i / 4) + 1;
+    cands.push({
+      evKey: `football:${80000 + i}`,
+      fixtureId: 80000 + i,
+      sport: 'football',
+      country: `C${comp}`,
+      league: `L${comp}`,
+      home: `H${i}`,
+      away: `A${i}`,
+      ts: nowMs + (i + 3) * 3600000,
+      market: 'Double chance',
+      outcome: '1X',
+      approvedMarketId: 'double_chance',
+      canonicalOutcome: '1X',
+      period: 'ft',
+      odds: 1.32,
+      p: 0.80,
+      score: 0.88 - i * 0.001,
+    });
+  }
+  const pool = poolLedger.buildMasterResearchPool({ poolIdentity: idToday, qualifyingCandidates: cands, nowMs });
+
+  // Ticket 1: target 50 with @1.32 picks requires 15 legs (> 10!) — succeeds cleanly!
+  const t1 = await poolLedger.selectSequentialTicketFromPool(pool, { jobId: 'tk_1', targetOdds: 50, nowMs });
+  assert.equal(t1.ok, true);
+  assert.ok(t1.legs.length > 10 && t1.legs.length <= 50, `Expected >10 and <=50 legs, got ${t1.legs.length}`);
+  poolLedger.finalizeTicketAllocation(pool, { jobId: 'tk_1', ticketId: 'tk_1', bookingCode: 'CODE1', legs: t1.legs, totalOdds: t1.totalOdds, nowMs });
+
+  // Ticket 2: target 10 from SAME pool — ZERO fixtures from Ticket 1
+  const t2 = await poolLedger.selectSequentialTicketFromPool(pool, { jobId: 'tk_2', targetOdds: 10, nowMs });
+  assert.equal(t2.ok, true);
+  poolLedger.finalizeTicketAllocation(pool, { jobId: 'tk_2', ticketId: 'tk_2', bookingCode: 'CODE2', legs: t2.legs, totalOdds: t2.totalOdds, nowMs });
+
+  // Ticket 3: target 10 from SAME pool — ZERO fixtures from Ticket 1 or Ticket 2
+  const t3 = await poolLedger.selectSequentialTicketFromPool(pool, { jobId: 'tk_3', targetOdds: 10, nowMs });
+  assert.equal(t3.ok, true);
+  poolLedger.finalizeTicketAllocation(pool, { jobId: 'tk_3', ticketId: 'tk_3', bookingCode: 'CODE3', legs: t3.legs, totalOdds: t3.totalOdds, nowMs });
+
+  const s1 = new Set(t1.legs.map((l) => l.fixtureId));
+  const s2 = new Set(t2.legs.map((l) => l.fixtureId));
+  const s3 = new Set(t3.legs.map((l) => l.fixtureId));
+  for (const id of s2) assert.equal(s1.has(id), false, `Fixture ${id} repeated between Ticket 1 and Ticket 2`);
+  for (const id of s3) {
+    assert.equal(s1.has(id), false, `Fixture ${id} repeated between Ticket 1 and Ticket 3`);
+    assert.equal(s2.has(id), false, `Fixture ${id} repeated between Ticket 2 and Ticket 3`);
+  }
 
   const snapNoH2h = analyze.buildLegMsportStatsSnapshot({
     home: 'Team A',
@@ -271,7 +338,7 @@ test('Regression: Target 50 succeeds within 10 legs by deferring @1.26 picks whe
     targetOdds: 50,
     nowMs,
   });
-  assert.equal(sel.ok, true, `Target 50 should succeed using verified @1.60 picks instead of failing at 12.64 (got status=${sel.status}, odds=${sel.totalOdds})`);
-  assert.ok(sel.legs.length <= 10, `Must obey 10-leg cap (got ${sel.legs.length})`);
+  assert.equal(sel.ok, true, `Target 50 should succeed from the qualified pool (got status=${sel.status}, odds=${sel.totalOdds})`);
+  assert.ok(sel.legs.length <= 50, `Must obey BangBet 50-leg cap (got ${sel.legs.length})`);
   assert.ok(sel.totalOdds >= 50, `Combined odds ${sel.totalOdds} must reach target 50`);
 });

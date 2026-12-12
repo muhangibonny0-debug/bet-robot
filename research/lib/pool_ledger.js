@@ -113,7 +113,6 @@ function computePoolIdentity(req = {}, dateScope = null, poolVersion = 1) {
 
   const baseCanonical = JSON.stringify({
     sports: identity.sports,
-    scope: identity.scope,
     startDate: identity.startDate,
     endDate: identity.endDate,
     timezone: identity.timezone,
@@ -232,8 +231,7 @@ function isPoolCompatible(pool, req = {}, dateScope = null, nowMs = Date.now()) 
   }
   if (
     String(pid.startDate || '') !== String(reqId.identity.startDate || '') ||
-    String(pid.endDate || '') !== String(reqId.identity.endDate || '') ||
-    String(pid.scope || '').toLowerCase() !== String(reqId.identity.scope || '').toLowerCase()
+    String(pid.endDate || '') !== String(reqId.identity.endDate || '')
   ) {
     return { compatible: false, reason: 'incompatible_date_range' };
   }
@@ -764,7 +762,14 @@ async function selectSequentialTicketFromPool(pool, {
   let runningOdds = 1;
   let stopReason = 'candidates_exhausted';
 
-  for (let idx = startCursor; idx < pool.fixtures.length; idx++) {
+  // Evaluate the COMPLETE unused qualified pool: start from startCursor, then wrap around
+  // to check any earlier unused (deferred) fixtures — while strictly skipping every
+  // allocated/consumed/reserved/excluded fixture so NO fixture can ever repeat across tickets.
+  const orderedIndices = [];
+  for (let i = startCursor; i < pool.fixtures.length; i++) orderedIndices.push(i);
+  for (let i = 0; i < startCursor; i++) orderedIndices.push(i);
+
+  for (const idx of orderedIndices) {
     if (selectedLegs.length >= capLegs) {
       stopReason = 'limit_50_reached';
       break;
@@ -834,7 +839,7 @@ async function selectSequentialTicketFromPool(pool, {
       : 1.0;
     let activeCand = (Array.isArray(entry.bestCandidates) && entry.bestCandidates[0]) || null;
     if (target > 0 && Array.isArray(entry.bestCandidates) && entry.bestCandidates.length > 1) {
-      const paceFloor = Math.max(1.25, Math.min(neededPerLeg, 2.40));
+      const paceFloor = Math.max(1.20, Math.min(neededPerLeg, 2.40));
       const paceMatches = entry.bestCandidates
         .filter((bc) => bc && Number(bc.odds) >= paceFloor && Number(bc.odds) <= 4.0)
         .sort((a, b) => (Number(b.p) || 0) - (Number(a.p) || 0));
@@ -853,9 +858,13 @@ async function selectSequentialTicketFromPool(pool, {
       }
     }
 
-    // 4. Recheck exact market & selection on BangBet + refresh current odds
+    // 4. Enforce minimum individual selection odds (1.20) & dynamic pace check
     let currentOdds = Number(entry.odds);
-    const dynamicFloor = Math.max(1.25, Math.min(neededPerLeg, 2.35));
+    if (!Number.isFinite(currentOdds) || currentOdds < 1.20) {
+      skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'below_min_odds_1_20' });
+      continue;
+    }
+    const dynamicFloor = Math.max(1.20, Math.min(neededPerLeg, 2.35));
     if (target > 0 && currentOdds < dynamicFloor && neededPerLeg >= 1.32) {
       let strongerRemaining = 0;
       for (let j = idx + 1; j < pool.fixtures.length; j++) {

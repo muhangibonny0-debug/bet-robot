@@ -17,8 +17,8 @@ const CFG = {
   minForm: 3, // recent matches needed for full form confidence
   minProb: { football: 0.62, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
   minConfidenceFootball: 0.60,
-  minFootballOdds: 1.25,
-  minOdds: 1.05,
+  minFootballOdds: 1.20,
+  minOdds: 1.20,
   // Football safe odds cap prevents risky high-variance longshots (e.g. @4.30); non-football keeps 1000.
   maxOdds: 1000,
   wForm: 0.25,
@@ -1786,7 +1786,7 @@ function candidates(ev, req) {
         res.p * (0.60 + 0.40 * profile.confidenceScore) +
           (formEval && Number.isFinite(formEval.advantageScore) ? 0.08 * formEval.advantageScore : 0) +
           Math.min(0.10, 0.08 * Math.max(0, res.p * m.odds - 1)) -
-          (m.odds < 1.25 ? (1.25 - m.odds) * 1.4 : 0) -
+          (m.odds < 1.20 ? (1.20 - m.odds) * 1.4 : 0) -
           (m.odds > 2.50 && res.p < 0.78 ? (m.odds - 2.50) * 0.12 : 0)
       ),
       ...(formEval ? { formAdvantage: { favoredSide: formEval.favoredSide, score: formEval.advantageScore, reason: formEval.reason } } : {}),

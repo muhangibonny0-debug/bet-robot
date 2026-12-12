@@ -10,13 +10,13 @@ const msport = require('../lib/msport');
 const leaguePriority = require('../lib/league_priority');
 const perf = require('../lib/performance_tracker');
 
-test('Upgrade 1 & 2: 200-match pool, hard odds-based leg limits (10/17/25), tiny <1.25 football odds rejected, and 10-word pickComment generated', () => {
+test('Upgrade 1 & 2: 200-match pool, BangBet 50-selection max only (no 10/17/25 caps), min odds 1.20 enforced', () => {
   assert.equal(poolLedger.MASTER_POOL_MAX_CAPACITY, 200);
-  assert.equal(ticket.maxSelectionsForTarget(20), 10);
-  assert.equal(ticket.maxSelectionsForTarget(100), 17);
-  assert.equal(ticket.maxSelectionsForTarget(200), 25);
+  assert.equal(ticket.maxSelectionsForTarget(20), 50);
+  assert.equal(ticket.maxSelectionsForTarget(100), 50);
+  assert.equal(ticket.maxSelectionsForTarget(200), 50);
 
-  // Tiny filler odds (< 1.25) MUST be rejected on football; >= 1.25 qualifying picks pass
+  // Tiny filler odds (< 1.20) MUST be rejected on football; >= 1.20 qualifying picks pass
   const cands = [
     ...Array.from({ length: 15 }, (_, i) => ({
       evKey: `f:tiny_${i + 1}`, fixtureId: 9100 + i, sport: 'football',
@@ -35,8 +35,8 @@ test('Upgrade 1 & 2: 200-match pool, hard odds-based leg limits (10/17/25), tiny
   const r40 = ticket.build(cands, { target: 40 });
   assert.equal(r40.status, 'ready');
   assert.equal(r40.bookable, true);
-  assert.ok(r40.legs.length <= 10, `Target 40 must obey max 10 legs (got ${r40.legs.length})`);
-  assert.ok(r40.legs.every((l) => l.odds >= 1.25), 'No football leg may have tiny filler odds < 1.25');
+  assert.ok(r40.legs.length <= 50, `Must obey 50-leg BangBet cap (got ${r40.legs.length})`);
+  assert.ok(r40.legs.every((l) => l.odds >= 1.20), 'No football leg may have odds < 1.20');
   assert.ok(r40.total >= 40);
 });
 

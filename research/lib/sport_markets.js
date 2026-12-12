@@ -84,12 +84,7 @@ function parseSignedHandicap(label, ev) {
 // ============================================================================
 const SPORT_APPROVED_MARKETS = {
   basketball: [
-    { id: 'bb_winner_ot', name: 'Winner (incl. overtime)', settlement: '2-way full-game winner including overtime' },
-    { id: 'bb_total_ot', name: 'Total (incl. overtime)', settlement: 'Over/Under total game points including overtime' },
-    { id: 'bb_handicap_ot', name: 'Handicap (incl. overtime)', settlement: 'Point spread handicap including overtime' },
-    { id: 'bb_team_total_ot', name: 'Team Total (incl. overtime)', settlement: 'Over/Under points scored by one specific team including overtime' },
-    { id: 'bb_1x2_reg', name: '1X2 (Regulation)', settlement: '3-way regulation time result (excludes overtime)' },
-    { id: 'bb_dnb_reg', name: 'Draw No Bet (Regulation)', settlement: 'Regulation winner; draw pushes' },
+    { id: 'bb_winner_ot', name: 'Winner (incl. overtime)', settlement: '2-way full-game winner including overtime (either team to win; NO Over/Under, NO Handicap)' },
   ],
   tennis: [
     { id: 'tn_match_winner', name: 'Match Winner', settlement: '2-way tennis match winner (no draw)' },
@@ -138,48 +133,21 @@ function matchSportMarket(sport, title, label, ev = null) {
     return no('excluded_prop_or_combo_market');
   }
 
-  // ---------------- BASKETBALL ----------------
+  // ---------------- BASKETBALL (STRICTLY EITHER TEAM TO WIN — NO OVER/UNDER, NO HANDICAP) ----------------
   if (sp === 'basketball') {
     if (/\b(quarter|1st half|2nd half|first half|second half)\b/i.test(rawTitle)) {
       return no('basketball_subperiod_not_approved_without_period_splits');
     }
-    const isInclOt = /\bincl\s*\.?\s*overtime\b|\bincluding\s+overtime\b|\bmoneyline\b/i.test(rawTitle);
-
-    if (/^winner\b/i.test(t) && isInclOt) {
+    if (/\b(over|under|total|handicap|spread|1x2|draw)\b/i.test(rawTitle) || /\b(over|under)\b/i.test(String(label || ''))) {
+      return no('basketball_only_either_team_to_win_permitted');
+    }
+    const isWinnerHeading = /^(winner|match winner|moneyline|to win)\b/i.test(t) || /\bincl\s*\.?\s*overtime\b|\bincluding\s+overtime\b|\bmoneyline\b/i.test(rawTitle);
+    if (isWinnerHeading) {
       const side = parseTeamSideFromLabel(label, ev);
       if (side !== 'H' && side !== 'A') return no('unrecognized_bb_winner_side');
       return { approved: true, sport: sp, approvedMarketId: 'bb_winner_ot', marketName: 'Winner (incl. overtime)', canonicalOutcome: side === 'H' ? '1' : '2', side, period: 'ot' };
     }
-    if (/^1x2$/.test(t)) {
-      const side = parseTeamSideFromLabel(label, ev);
-      if (side !== 'H' && side !== 'X' && side !== 'A') return no('unrecognized_bb_1x2_side');
-      return { approved: true, sport: sp, approvedMarketId: 'bb_1x2_reg', marketName: '1X2 (Regulation)', canonicalOutcome: side === 'H' ? '1' : (side === 'X' ? 'X' : '2'), side, period: 'reg' };
-    }
-    if (/^draw no bet$/.test(t)) {
-      const side = parseTeamSideFromLabel(label, ev);
-      if (side !== 'H' && side !== 'A') return no('unrecognized_bb_dnb_side');
-      return { approved: true, sport: sp, approvedMarketId: 'bb_dnb_reg', marketName: 'Draw No Bet (Regulation)', canonicalOutcome: side === 'H' ? '1' : '2', side, period: 'reg' };
-    }
-    if (/^handicap\b/i.test(t) && isInclOt) {
-      const h = parseSignedHandicap(label, ev);
-      if (!h) return no('unrecognized_bb_handicap');
-      return { approved: true, sport: sp, approvedMarketId: 'bb_handicap_ot', marketName: 'Handicap (incl. overtime)', canonicalOutcome: `${h.side === 'H' ? '1' : '2'} ${h.hcp >= 0 ? '+' : ''}${h.hcp}`, side: h.side, hcp: h.hcp, line: h.hcp, period: 'ot' };
-    }
-    if (/^total\b/i.test(t) && isInclOt && !/\bexact\b/i.test(rawTitle)) {
-      const ou = parseOverUnder(label);
-      if (!ou) return no('unrecognized_bb_total');
-      return { approved: true, sport: sp, approvedMarketId: 'bb_total_ot', marketName: 'Total (incl. overtime)', canonicalOutcome: `${ou.dir === 'O' ? 'over' : 'under'} ${ou.line}`, dir: ou.dir, line: ou.line, period: 'ot' };
-    }
-    if (isInclOt && /\btotal\b/i.test(rawTitle) && !/^total\b/i.test(t)) {
-      const ou = parseOverUnder(label);
-      if (!ou) return no('unrecognized_bb_team_total_ou');
-      let teamSide = '';
-      if (/\bhome\b/i.test(t) || (ev && teamNameMatches(rawTitle, ev.home))) teamSide = 'H';
-      else if (/\baway\b/i.test(t) || (ev && teamNameMatches(rawTitle, ev.away))) teamSide = 'A';
-      if (!teamSide) return no('unrecognized_bb_team_total_team');
-      return { approved: true, sport: sp, approvedMarketId: 'bb_team_total_ot', marketName: 'Team Total (incl. overtime)', canonicalOutcome: `${teamSide === 'H' ? 'home' : 'away'} ${ou.dir === 'O' ? 'over' : 'under'} ${ou.line}`, teamSide, dir: ou.dir, line: ou.line, period: 'ot' };
-    }
-    return no('not_in_basketball_approved_dictionary');
+    return no('basketball_only_either_team_to_win_permitted');
   }
 
   // ---------------- TENNIS ----------------

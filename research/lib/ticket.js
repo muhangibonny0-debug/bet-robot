@@ -2,18 +2,12 @@
 const { CFG } = require('./analyze');
 const { norm } = require('./util');
 
-// Hard maximum selections per ticket based on requested combined odds:
-//   - <= 50 odds:       max 10 selections
-//   - > 50 up to 100:   max 17 selections
-//   - > 100 up to 200+: max 25 selections
-// These are hard maximums, NOT targets — tickets may contain fewer selections.
-const MAX_TICKET_SELECTIONS = 25;
+// Strictly BangBet's 50-selection maximum ONLY — NO unauthorized 10 / 17 / 25 caps.
+// Minimum individual selection odds: 1.20.
+const MAX_TICKET_SELECTIONS = 50;
 
-function maxSelectionsForTarget(target) {
-  const t = Number(target) || 0;
-  if (t > 100) return 25;
-  if (t > 50) return 17;
-  return 10;
+function maxSelectionsForTarget(_target) {
+  return MAX_TICKET_SELECTIONS;
 }
 
 function bandFor(target) {
@@ -245,10 +239,10 @@ function build(cands, req = {}, opts = {}) {
     if (!Number.isFinite(c.p) || !Number.isFinite(c.odds)) continue;
     if (c.p < (CFG.minProb[c.sport] || 0.5) || c.odds < CFG.minOdds || c.odds >= CFG.maxOdds) continue;
     // Hard safety & quality market gates for football:
-    // - Reject tiny filler odds (< 1.25) and unsafe high odds (> 4.0)
+    // - Reject tiny filler odds (< 1.20) and unsafe high odds (> 4.0)
     // - Never allow disabled Over/Under markets
     if (String(c.sport || 'football').toLowerCase() === 'football') {
-      if (c.odds < (CFG.minFootballOdds || 1.25)) continue;
+      if (c.odds < (CFG.minFootballOdds || 1.20)) continue;
       if (c.odds > (CFG.maxSafeFootballOdds || 4.0)) continue;
       const mid = String(c.approvedMarketId || '').toLowerCase();
       if (['total_goals', 'home_team_total', 'away_team_total', 'first_half_total', 'second_half_total'].includes(mid)) continue;
