@@ -1532,9 +1532,9 @@ export async function handleRequest(request, env, ctx, deps = {}) {
   }
 
   // GET /pools/active — inspect whether any active non-expired master research pool(s) exist
-  // (used by BetBrain Settings -> Advanced & Diagnostics so the user can see live pool presence
-  // before and after clearing).
+  // (used by BetBrain Settings -> Advanced & Diagnostics and Research AI assistant when ?includeFixtures=1).
   if (request.method === 'GET' && pathname === '/pools/active') {
+    const includeFixtures = url.searchParams.get('includeFixtures') === '1' || url.searchParams.get('includeFixtures') === 'true';
     const poolIndex = (await readJsonKv(kv, ACTIVE_POOLS_INDEX_KEY)) || { entries: [] };
     const entries = Array.isArray(poolIndex.entries) ? poolIndex.entries : [];
     const active = [];
@@ -1544,7 +1544,7 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       if (!pool || isWorkerPoolExpired(pool, nowMs)) continue;
       const summary = summarizePool(pool, nowMs);
       const ident = pool.identity || {};
-      active.push({
+      const item = {
         poolId: pool.poolId,
         poolVersion: Number(pool.poolVersion) || 1,
         sports: Array.isArray(ident.sports) ? ident.sports : [],
@@ -1556,7 +1556,34 @@ export async function handleRequest(request, env, ctx, deps = {}) {
         unusedTotalCount: summary.unusedTotalCount,
         cursor: summary.cursor,
         expiresAt: Number(pool.expiresAt) || 0,
-      });
+      };
+      if (includeFixtures && Array.isArray(pool.fixtures)) {
+        item.fixtures = pool.fixtures.slice(0, 200).map((f) => {
+          const cands = Array.isArray(f.candidates) ? f.candidates : (Array.isArray(f.cands) ? f.cands : []);
+          const topCand = cands[0] || f.bestCandidate || null;
+          return {
+            fixtureId: f.fixtureId || 0,
+            sport: f.sport || 'football',
+            home: f.home || '',
+            away: f.away || '',
+            league: f.league || '',
+            country: f.country || '',
+            kickoffTs: Number(f.kickoffTs || f.ts || 0),
+            status: f.status || 'available',
+            statsSummary: f.statsSummary || null,
+            msportStats: (topCand && topCand.msportStats) || f.msportStats || null,
+            markets: cands.slice(0, 4).map((c) => ({
+              approvedMarketId: c.approvedMarketId || '',
+              market: c.resolvedMarketLabel || c.market || '',
+              outcome: c.outcome || '',
+              odds: Number(c.odds) || 0,
+              modelProbability: Number(c.modelProbability ?? c.p) || 0,
+              reason: String(c.reason || '').slice(0, 140),
+            })),
+          };
+        });
+      }
+      active.push(item);
     }
     return json({
       ok: true,

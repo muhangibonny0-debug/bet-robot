@@ -10,11 +10,11 @@ const msport = require('../lib/msport');
 const leaguePriority = require('../lib/league_priority');
 const perf = require('../lib/performance_tracker');
 
-test('Upgrade 1 & 2: 200-match pool, legs limit temporarily lifted to 50, tiny <1.25 football odds rejected, and 10-word pickComment generated', () => {
+test('Upgrade 1 & 2: 200-match pool, hard odds-based leg limits (10/17/25), tiny <1.25 football odds rejected, and 10-word pickComment generated', () => {
   assert.equal(poolLedger.MASTER_POOL_MAX_CAPACITY, 200);
-  assert.equal(ticket.maxSelectionsForTarget(20), 50);
-  assert.equal(ticket.maxSelectionsForTarget(100), 50);
-  assert.equal(ticket.maxSelectionsForTarget(200), 50);
+  assert.equal(ticket.maxSelectionsForTarget(20), 10);
+  assert.equal(ticket.maxSelectionsForTarget(100), 17);
+  assert.equal(ticket.maxSelectionsForTarget(200), 25);
 
   // Tiny filler odds (< 1.25) MUST be rejected on football; >= 1.25 qualifying picks pass
   const cands = [
@@ -28,19 +28,20 @@ test('Upgrade 1 & 2: 200-match pool, legs limit temporarily lifted to 50, tiny <
       evKey: `f:good_${i + 1}`, fixtureId: 9200 + i, sport: 'football',
       home: `Home${i + 1}`, away: `Away${i + 1}`, league: 'England - Premier League',
       market: 'Double chance', outcome: '1X', approvedMarketId: 'double_chance', canonicalOutcome: '1X',
-      odds: 1.35, p: 0.80, confidenceScore: 0.85, score: 0.78 - i * 0.001, ts: 1e12 + i * 1000,
+      odds: 1.48, p: 0.80, confidenceScore: 0.85, score: 0.78 - i * 0.001, ts: 1e12 + i * 1000,
     })),
   ];
 
   const r40 = ticket.build(cands, { target: 40 });
   assert.equal(r40.status, 'ready');
   assert.equal(r40.bookable, true);
+  assert.ok(r40.legs.length <= 10, `Target 40 must obey max 10 legs (got ${r40.legs.length})`);
   assert.ok(r40.legs.every((l) => l.odds >= 1.25), 'No football leg may have tiny filler odds < 1.25');
   assert.ok(r40.total >= 40);
 });
 
-test('Upgrade 4 & 5: All Over/Under markets disabled; Double Chance, 1x2 Home/Away, and Win Either Half restored & verified', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 12);
+test('Upgrade 4 & 5: Strict 4-category (6-ID) approved football pool; Double Chance, 1x2 Home/Away, Win Either Half, Team 0.5+ verified', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 6);
   const ev = { home: 'Arsenal FC', away: 'Chelsea FC', league: 'England - Premier League', sport: 'football' };
 
   // ALL Over/Under markets MUST be rejected
@@ -78,13 +79,15 @@ test('Upgrade 4 & 5: All Over/Under markets disabled; Double Chance, 1x2 Home/Aw
   assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Draw/Away', ev).canonicalOutcome, 'X2');
   assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Arsenal FC / Chelsea FC', ev).canonicalOutcome, '12');
 
-  // Team to Win Either Half
+  // Team to Win Either Half (Yes ONLY — No is rejected)
   const wehH = approvedMarkets.matchApprovedMarket('Arsenal FC to win either half', 'Yes', ev);
-  const wehA = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'No', ev);
+  const wehA = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'Yes', ev);
+  const wehNo = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'No', ev);
   assert.equal(wehH.approved, true);
   assert.equal(wehH.approvedMarketId, 'home_win_either_half');
   assert.equal(wehA.approved, true);
   assert.equal(wehA.approvedMarketId, 'away_win_either_half');
+  assert.equal(wehNo.approved, false);
 });
 
 test('Upgrade 7: Domestic cups excluded globally; domestic leagues + UEFA Champions/Europa/Conference League retained', () => {

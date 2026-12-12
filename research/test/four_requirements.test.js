@@ -105,9 +105,9 @@ test('Req 2: Zero repeated matches across multiple tickets from the same pool, n
       home: `ClubH ${i}`,
       away: `ClubA ${i}`,
       ts: nowMs + (i + 3) * 3600000,
-      market: '1x2 (1up)',
+      market: '1x2',
       outcome: '1',
-      approvedMarketId: 'match_result_1x2_1up',
+      approvedMarketId: 'match_result_1x2',
       canonicalOutcome: 'H',
       period: 'ft',
       odds: 2.0,
@@ -246,11 +246,11 @@ test('Req 4: Accurate ticket-building progress (1%-99% while building, genuine E
   assert.equal(pDone.estimatedRemainingSec, 0);
 });
 
-test('Req 6: Strict 12-market football allowlist completely rejects ALL Over/Under variations (FT, 1H, 2H, Team Totals)', () => {
+test('Req 6: Strict 6-market football allowlist completely rejects ALL unapproved Over/Under variations (FT, 1H, 2H, Team Totals != 0.5+)', () => {
   const approvedMarkets = require('../lib/approved_markets');
   const analyze = require('../lib/analyze');
 
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 12);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 6);
   assert.equal(approvedMarkets.isApprovedMarketId('first_half_total'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('second_half_total'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('total_goals'), false);

@@ -455,65 +455,9 @@ function semanticFromApprovedMatch(apMatch) {
         side: apMatch.side,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'draw_no_bet':
-      if (apMatch.side !== 'H' && apMatch.side !== 'A') return null;
-      return {
-        kind: 'dnb',
-        family: 'draw_no_bet',
-        approvedMarketId: 'draw_no_bet',
-        period: 'ft',
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'match_result_1x2_1up':
-      return {
-        kind: 'win_early_payout',
-        family: 'match_result_1x2_1up',
-        approvedMarketId: 'match_result_1x2_1up',
-        period: 'ft',
-        earlyWinRule: apMatch.earlyWinRule || '1UP',
-        leadThreshold: apMatch.leadThreshold || 1,
-        side: apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'btts':
-      return {
-        kind: 'btts',
-        family: 'btts',
-        approvedMarketId: 'btts',
-        period: 'ft',
-        side: apMatch.yesNo || apMatch.side,
-        yesNo: apMatch.yesNo || apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'home_score_both_halves':
-    case 'away_score_both_halves':
-      return {
-        kind: 'score_both_halves',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: 'ft',
-        teamSide: apMatch.teamSide,
-        selectedTeam: apMatch.selectedTeam,
-        side: apMatch.yesNo || apMatch.side,
-        yesNo: apMatch.yesNo || apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
-    case 'home_win_to_nil':
-    case 'away_win_to_nil':
-      return {
-        kind: 'win_to_nil',
-        family: apMatch.approvedMarketId,
-        approvedMarketId: apMatch.approvedMarketId,
-        period: 'ft',
-        teamSide: apMatch.teamSide,
-        selectedTeam: apMatch.selectedTeam,
-        side: apMatch.yesNo || apMatch.side,
-        yesNo: apMatch.yesNo || apMatch.side,
-        canonicalOutcome: apMatch.canonicalOutcome,
-      };
     case 'home_win_either_half':
     case 'away_win_either_half':
+      if ((apMatch.yesNo || apMatch.side) !== 'Y') return null;
       return {
         kind: 'win_either_half',
         family: apMatch.approvedMarketId,
@@ -521,19 +465,22 @@ function semanticFromApprovedMatch(apMatch) {
         period: 'ft',
         teamSide: apMatch.teamSide,
         selectedTeam: apMatch.selectedTeam,
-        side: apMatch.yesNo || apMatch.side,
-        yesNo: apMatch.yesNo || apMatch.side,
+        side: 'Y',
+        yesNo: 'Y',
         canonicalOutcome: apMatch.canonicalOutcome,
       };
-    case 'corner_1x2':
-      if (apMatch.side !== 'H' && apMatch.side !== 'A') return null;
+    case 'home_team_to_score_0_5':
+    case 'away_team_to_score_0_5':
       return {
-        kind: 'metric_1x2',
-        family: 'corner_1x2',
-        approvedMarketId: 'corner_1x2',
-        domain: 'corner',
+        kind: 'team_score',
+        family: apMatch.approvedMarketId,
+        approvedMarketId: apMatch.approvedMarketId,
         period: 'ft',
-        side: apMatch.side,
+        teamSide: apMatch.teamSide,
+        selectedTeam: apMatch.selectedTeam,
+        side: 'Y',
+        dir: 'O',
+        line: 0.5,
         canonicalOutcome: apMatch.canonicalOutcome,
       };
     default:
@@ -1027,9 +974,16 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
   if (sem.kind === 'team_score') {
     if (sem.period !== 'ft' || lamH == null || lamA == null) return null;
     const lam = sem.teamSide === 'H' ? lamH : lamA;
-    const pScore = 1 - Math.exp(-lam);
+    let pScore = 1 - Math.exp(-lam);
+    // Blend with empirical recent scoring rate (1 - FTS%) when genuine recent match history exists
+    const fmOwn = st.formMetrics && (sem.teamSide === 'H' ? st.formMetrics.home : st.formMetrics.away);
+    if (fmOwn && Number.isFinite(fmOwn.ftsPct)) {
+      const empScoreRate = Math.max(0.05, Math.min(0.98, 1 - fmOwn.ftsPct / 100));
+      pScore = 0.65 * pScore + 0.35 * empScoreRate;
+    }
     const p = sem.side === 'N' ? 1 - pScore : pScore;
-    return { p, why: `${sem.teamSide === 'H' ? ev.home : ev.away} to score (${sem.side === 'Y' ? 'yes' : 'no'}): ${Math.round(100 * p)}% from expected goals ${lam.toFixed(2)}.`, domain: 'goal' };
+    const teamLabel = sem.selectedTeam || (sem.teamSide === 'H' ? ev.home : ev.away);
+    return { p, why: `${teamLabel} to score 0.5+ goals: ${Math.round(100 * p)}% from expected goals ${lam.toFixed(2)} and recent scoring form.`, domain: 'goal' };
   }
 
   if (sem.kind === 'clean_sheet') {
@@ -1255,6 +1209,34 @@ function buildLegMsportStatsSnapshot(ev) {
     }
     return null;
   };
+  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || null;
+  const h2hRaw = st.h2h || null;
+  let h2hSnapshot;
+  if (h2hOverall && Number(h2hOverall.totalMeetings) > 0) {
+    h2hSnapshot = {
+      status: 'verified',
+      homeWins: Number(h2hOverall.homeWins || 0),
+      draws: Number(h2hOverall.draws || 0),
+      awayWins: Number(h2hOverall.awayWins || 0),
+      totalMeetings: Number(h2hOverall.totalMeetings || 0),
+    };
+  } else if (h2hRaw && Number(h2hRaw.n) > 0) {
+    h2hSnapshot = {
+      status: 'verified',
+      homeWins: Number(h2hRaw.H || 0),
+      draws: Number(h2hRaw.X || 0),
+      awayWins: Number(h2hRaw.A || 0),
+      totalMeetings: Number(h2hRaw.n || 0),
+    };
+  } else {
+    h2hSnapshot = {
+      status: st.h2hStatus === 'no_prior_meetings' ? 'no_prior_meetings' : 'unavailable',
+      homeWins: null,
+      draws: null,
+      awayWins: null,
+      totalMeetings: 0,
+    };
+  }
   return {
     source: String(st.source || 'msport-ordinary-h2h'),
     retrievedAt: st.retrievedAt || null,
@@ -1269,7 +1251,274 @@ function buildLegMsportStatsSnapshot(ev) {
       lastFive: mapRecent(l5.away, prev.away, st.awayForm),
       standing: mapStanding(lp.away, std.away, st.awayPos),
     },
+    h2h: h2hSnapshot,
   };
+}
+
+// =============================================================================
+// STRICT FORM-BASED FIXTURE EVALUATION & MULTI-INDICATOR EVIDENCE GATES
+// =============================================================================
+// Evaluates EVERY football fixture individually BEFORE market selection using:
+//   - Home & Away last-5 completed matches (W/D/L patterns, points rate, win/draw/loss counts)
+//   - Home & Away league position, points, and points-per-game (when available)
+//   - Home-only / Away-only split form (when available)
+//   - Expected scoring/conceding rates & MSport H2H overall balance
+// Rejects fixtures where both teams have poor form, both are struggling, or neither
+// holds a convincing multi-indicator statistical advantage.
+function evaluateFixtureFormAdvantage(ev, profile) {
+  const st = (ev && ev.stats) || {};
+  const hF = (profile && profile.hF) || formOf(st.homeForm);
+  const aF = (profile && profile.aF) || formOf(st.awayForm);
+
+  const formPtsRate = (f) => (f && f.n > 0 ? (3 * f.w + f.d) / (3 * f.n) : null);
+  const hRate = formPtsRate(hF);
+  const aRate = formPtsRate(aF);
+  const hasBothForms = hF.n >= 3 && aF.n >= 3 && hRate != null && aRate != null;
+
+  // Extract league standings from either msport.js (st.leaguePosition) or gismo.js (st.standings)
+  const lp = st.leaguePosition || {};
+  const std = st.standings || {};
+  const getStanding = (sLp, sStd, fallbackPos) => {
+    const src = (sLp && Number(sLp.position || sLp.pos) > 0) ? sLp : ((sStd && Number(sStd.position || sStd.pos) > 0) ? sStd : null);
+    if (src) {
+      const pos = Number(src.position || src.pos);
+      const ptsRaw = src.points != null ? src.points : (src.pts != null ? src.pts : src.pointsTotal);
+      const playedRaw = src.played != null ? src.played : src.total;
+      const pts = ptsRaw != null && Number.isFinite(Number(ptsRaw)) ? Number(ptsRaw) : null;
+      const played = playedRaw != null && Number.isFinite(Number(playedRaw)) && Number(playedRaw) > 0 ? Number(playedRaw) : null;
+      return { pos, pts, played, ppg: (pts != null && played != null) ? pts / played : null };
+    }
+    if (fallbackPos != null && Number(fallbackPos) > 0) {
+      return { pos: Number(fallbackPos), pts: null, played: null, ppg: null };
+    }
+    return null;
+  };
+  const hStd = getStanding(lp.home, std.home, st.homePos);
+  const aStd = getStanding(lp.away, std.away, st.awayPos);
+  const totalTeams = Number(lp.totalTeams || std.totalTeams || 20) || 20;
+
+  // Standing advantage in [-1, +1] (positive favors Home, negative favors Away)
+  let standingGap = 0;
+  let hasStandings = false;
+  if (hStd && aStd && hStd.pos > 0 && aStd.pos > 0) {
+    hasStandings = true;
+    const posGap = (aStd.pos - hStd.pos) / Math.max(8, totalTeams);
+    const ppgGap = (hStd.ppg != null && aStd.ppg != null) ? (hStd.ppg - aStd.ppg) / 3.0 : 0;
+    standingGap = (hStd.ppg != null && aStd.ppg != null) ? (0.55 * ppgGap + 0.45 * posGap) : posGap;
+  }
+
+  // Goal-rate advantage (positive favors Home)
+  const lamH = profile && Number.isFinite(profile.lamH) ? profile.lamH : null;
+  const lamA = profile && Number.isFinite(profile.lamA) ? profile.lamA : null;
+  const goalGap = (lamH != null && lamA != null) ? (lamH - lamA) : 0;
+
+  // H2H balance (positive favors Home)
+  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || null;
+  const h2hN = h2hOverall ? Number(h2hOverall.totalMeetings || 0) : Number((st.h2h && st.h2h.n) || 0);
+  const h2hH = h2hOverall ? Number(h2hOverall.homeWins || 0) : Number((st.h2h && st.h2h.H) || 0);
+  const h2hA = h2hOverall ? Number(h2hOverall.awayWins || 0) : Number((st.h2h && st.h2h.A) || 0);
+  const h2hGap = h2hN >= 3 ? (h2hH - h2hA) / h2hN : 0;
+
+  // Split form (home-only for Home team, away-only for Away team) when available
+  const hSplit = formOf(st.homeFormHomeOnly || (st.formSplits && st.formSplits.home && st.formSplits.home.home));
+  const aSplit = formOf(st.awayFormAwayOnly || (st.formSplits && st.formSplits.away && st.formSplits.away.away));
+  const splitGap = (hSplit.n >= 3 && aSplit.n >= 3) ? (formPtsRate(hSplit) - formPtsRate(aSplit)) : 0;
+
+  // Provider win-prob advantage (positive favors Home)
+  const probGap = (st.probs && Number.isFinite(st.probs.H) && Number.isFinite(st.probs.A)) ? (st.probs.H - st.probs.A) : 0;
+
+  // Gate 1: Neither team has won any recent match (e.g. DDDDD vs LLLLL — Melbourne Victory vs Newcastle Jets)
+  if (hasBothForms && hF.n >= 4 && aF.n >= 4 && hF.w === 0 && aF.w === 0) {
+    return {
+      qualified: false,
+      favoredSide: null,
+      advantageScore: 0,
+      supportingIndicators: { H: [], A: [] },
+      reason: `neither team has a recent win (${st.homeForm} vs ${st.awayForm}) — no convincing winning advantage`,
+    };
+  }
+
+  // Gate 2: Both teams in consistently poor form (e.g. Kortrijk vs Lommel SK)
+  if (hasBothForms && hRate <= 0.34 && aRate <= 0.34) {
+    return {
+      qualified: false,
+      favoredSide: null,
+      advantageScore: 0,
+      supportingIndicators: { H: [], A: [] },
+      reason: `both teams have poor recent form (${st.homeForm || hF.w + 'W'} vs ${st.awayForm || aF.w + 'W'})`,
+    };
+  }
+
+  // Collect independent supporting indicators for Home ('H') and Away ('A')
+  const indH = [];
+  const indA = [];
+  const formGap = hasBothForms ? (hRate - aRate) : 0;
+  if (hasBothForms) {
+    if (formGap >= 0.19 && hRate >= 0.47 && hF.w >= 2) indH.push('recent_form');
+    if (formGap <= -0.19 && aRate >= 0.47 && aF.w >= 2) indA.push('recent_form');
+  }
+  if (hasStandings) {
+    if (standingGap >= 0.14) indH.push('league_standing');
+    if (standingGap <= -0.14) indA.push('league_standing');
+  }
+  if (lamH != null && lamA != null) {
+    if (goalGap >= 0.35 && lamH >= 1.25) indH.push('goal_superiority');
+    if (goalGap <= -0.35 && lamA >= 1.25) indA.push('goal_superiority');
+  }
+  if (h2hN >= 3) {
+    if (h2hGap >= 0.20) indH.push('h2h_balance');
+    if (h2hGap <= -0.20) indA.push('h2h_balance');
+  }
+  if (hSplit.n >= 3 && aSplit.n >= 3) {
+    if (splitGap >= 0.20) indH.push('venue_split_form');
+    if (splitGap <= -0.20) indA.push('venue_split_form');
+  }
+  if (st.probs) {
+    if (probGap >= 0.18 && st.probs.H >= 0.48) indH.push('win_probability');
+    if (probGap <= -0.18 && st.probs.A >= 0.48) indA.push('win_probability');
+  }
+
+  // Gate 3: Both teams struggling / mediocre with no clear statistical advantage
+  if (hasBothForms && hRate < 0.53 && aRate < 0.53 && indH.length < 2 && indA.length < 2) {
+    return {
+      qualified: false,
+      favoredSide: null,
+      advantageScore: 0,
+      supportingIndicators: { H: indH, A: indA },
+      reason: `no clear statistical advantage (${st.homeForm} vs ${st.awayForm})`,
+    };
+  }
+
+  // Determine favored side (must have >= 2 independent supporting indicators AND relevant current form)
+  let favoredSide = null;
+  let advScore = 0;
+  if (indH.length >= 2 && indH.length > indA.length) {
+    // Famous/high-ranked club must still demonstrate relevant current form (reject if form <= 0.34)
+    if (!hasBothForms || hRate > 0.34) {
+      favoredSide = 'H';
+      advScore = Math.min(1, 0.22 * indH.length + Math.max(0, formGap) * 0.45 + Math.max(0, standingGap) * 0.35);
+    }
+  } else if (indA.length >= 2 && indA.length > indH.length) {
+    if (!hasBothForms || aRate > 0.34) {
+      favoredSide = 'A';
+      advScore = Math.min(1, 0.22 * indA.length + Math.max(0, -formGap) * 0.45 + Math.max(0, -standingGap) * 0.35);
+    }
+  }
+
+  // If neither side has >= 2 supporting indicators, reject the fixture unless both teams are strong scoring sides
+  // with strong non-contradictory evidence (e.g. high-scoring match where one team clearly scores 0.5+)
+  if (!favoredSide) {
+    const strongHomeScorer = (!hasBothForms || hRate >= 0.47) && lamH != null && lamH >= 1.55;
+    const strongAwayScorer = (!hasBothForms || aRate >= 0.47) && lamA != null && lamA >= 1.55;
+    if (!strongHomeScorer && !strongAwayScorer) {
+      return {
+        qualified: false,
+        favoredSide: null,
+        advantageScore: 0,
+        supportingIndicators: { H: indH, A: indA },
+        reason: `insufficient multi-indicator advantage (home indicators: ${indH.length}, away indicators: ${indA.length})`,
+      };
+    }
+  }
+
+  return {
+    qualified: true,
+    favoredSide,
+    advantageScore: Math.round(advScore * 1000) / 1000,
+    supportingIndicators: { H: indH, A: indA },
+    hRate,
+    aRate,
+    hStd,
+    aStd,
+    formGap,
+    standingGap,
+    reason: favoredSide
+      ? `clear ${favoredSide === 'H' ? 'home' : 'away'} statistical advantage (${(favoredSide === 'H' ? indH : indA).join(', ')})`
+      : 'strong scoring consistency verified',
+  };
+}
+
+// Per-market multi-indicator evidence verification (Requirement 3):
+// Verifies that the specific approved market outcome is backed by multiple consistent
+// indicators and does not back a struggling team or rely on a single indicator alone.
+function verifyMarketEvidenceGate(sem, res, ev, profile, formEval) {
+  if (!sem || !res || !formEval) return { ok: false, reason: 'missing_evidence_context' };
+  const hF = profile.hF || { n: 0, w: 0, d: 0, l: 0 };
+  const aF = profile.aF || { n: 0, w: 0, d: 0, l: 0 };
+  const hRate = formEval.hRate;
+  const aRate = formEval.aRate;
+  const indH = (formEval.supportingIndicators && formEval.supportingIndicators.H) || [];
+  const indA = (formEval.supportingIndicators && formEval.supportingIndicators.A) || [];
+
+  // A. Match Result (1x2 Home / Away)
+  if (sem.kind === 'win') {
+    const side = sem.side;
+    const sideInd = side === 'H' ? indH : indA;
+    const sideRate = side === 'H' ? hRate : aRate;
+    const sideF = side === 'H' ? hF : aF;
+    if (sideF.n >= 3 && (sideRate == null || sideRate < 0.47 || sideF.w < 2)) {
+      return { ok: false, reason: 'match_winner_team_lacks_strong_recent_form' };
+    }
+    if (sideInd.length < 2) {
+      return { ok: false, reason: `match_winner_needs_multiple_indicators (${sideInd.length})` };
+    }
+    return { ok: true };
+  }
+
+  // B. Double Chance (1X, X2, 12)
+  if (sem.kind === 'dc') {
+    if (sem.side === '1X') {
+      if (hF.n >= 3 && (hRate == null || hRate <= 0.34)) return { ok: false, reason: 'dc_1x_home_in_poor_form' };
+      if (indH.length < 2 && formEval.favoredSide !== 'H') return { ok: false, reason: 'dc_1x_lacks_multi_indicator_support' };
+      return { ok: true };
+    }
+    if (sem.side === 'X2') {
+      if (aF.n >= 3 && (aRate == null || aRate <= 0.34)) return { ok: false, reason: 'dc_x2_away_in_poor_form' };
+      if (indA.length < 2 && formEval.favoredSide !== 'A') return { ok: false, reason: 'dc_x2_lacks_multi_indicator_support' };
+      return { ok: true };
+    }
+    if (sem.side === '12') {
+      const drawHeavy = (hF.n >= 4 && hF.d >= 3) || (aF.n >= 4 && aF.d >= 3);
+      if (drawHeavy) return { ok: false, reason: 'dc_12_contradicted_by_draw_heavy_form' };
+      if (profile.outcome1x2 && profile.outcome1x2.X > 0.27) return { ok: false, reason: 'dc_12_high_draw_probability' };
+      if (indH.length < 2 && indA.length < 2) return { ok: false, reason: 'dc_12_lacks_clear_decisive_advantage' };
+      return { ok: true };
+    }
+  }
+
+  // C. Team to Win Either Half (Yes)
+  if (sem.kind === 'win_either_half') {
+    const side = sem.teamSide;
+    const sideInd = side === 'H' ? indH : indA;
+    const sideRate = side === 'H' ? hRate : aRate;
+    const sideF = side === 'H' ? hF : aF;
+    if (sideF.n >= 3 && (sideRate == null || sideRate < 0.40 || sideF.w < 1)) {
+      return { ok: false, reason: 'win_either_half_team_lacks_form_support' };
+    }
+    if (sideInd.length < 2) {
+      return { ok: false, reason: 'win_either_half_needs_multiple_indicators' };
+    }
+    return { ok: true };
+  }
+
+  // D. Team to Score at Least One Goal (Over 0.5)
+  if (sem.kind === 'team_score') {
+    const side = sem.teamSide;
+    const lam = side === 'H' ? profile.lamH : profile.lamA;
+    const sideRate = side === 'H' ? hRate : aRate;
+    const sideInd = side === 'H' ? indH : indA;
+    if (lam == null || lam < 1.15) return { ok: false, reason: 'team_to_score_expected_goals_too_low' };
+    const fmOwn = ev && ev.stats && ev.stats.formMetrics && (side === 'H' ? ev.stats.formMetrics.home : ev.stats.formMetrics.away);
+    if (fmOwn && Number.isFinite(fmOwn.ftsPct) && fmOwn.ftsPct >= 45) {
+      return { ok: false, reason: 'team_to_score_high_failed_to_score_rate' };
+    }
+    if ((sideRate != null && sideRate <= 0.27) && sideInd.length < 2) {
+      return { ok: false, reason: 'team_to_score_struggling_side_without_support' };
+    }
+    return { ok: true };
+  }
+
+  return { ok: true };
 }
 
 function trimToTenWords(text) {
@@ -1306,12 +1555,21 @@ function candidates(ev, req) {
     return out;
   }
 
-  // Football strictly enforces the 14-market catalogue unconditionally (never allows 1H/2H Over/Under, handicaps, or unapproved football markets).
+  // Football strictly enforces the 4-category approved market pool AND form-based fixture evaluation.
   const isFootball = profile.sport === 'football';
   if (isFootball && ev && ev.league) {
     const compClass = classifyCompetition(ev);
     if (compClass && compClass.type === 'domestic_cup') {
       ev.rejected = `excluded_domestic_cup:${compClass.reason || 'domestic_cup'}`;
+      return out;
+    }
+  }
+  let formEval = null;
+  if (isFootball) {
+    formEval = evaluateFixtureFormAdvantage(ev, profile);
+    ev.formEvaluation = formEval;
+    if (!formEval.qualified) {
+      ev.rejected = `form_selection_rejected:${formEval.reason}`;
       return out;
     }
   }
@@ -1422,6 +1680,25 @@ function candidates(ev, req) {
     evaluatedHeadingsSet.add(normTitle);
     if (ap && ap.approved) approvedMarketsEvaluatedSet.add(ap.approvedMarketId);
 
+    // Requirement 3: Strict per-market multi-indicator evidence verification (football)
+    if (isFootball && formEval) {
+      const gate = verifyMarketEvidenceGate(sem, res, ev, profile, formEval);
+      if (!gate.ok) {
+        rejectedInsufficientEvidenceCount++;
+        if (rejectedAlternatives.length < 12) {
+          rejectedAlternatives.push({
+            market: m.title,
+            outcome: m.label,
+            odds: m.odds,
+            family,
+            modelProbability: Math.round(res.p * 1000) / 1000,
+            reason: `evidence_gate_rejected:${gate.reason}`,
+          });
+        }
+        continue;
+      }
+    }
+
     const safeOddsOk = isFootball
       ? (m.odds >= CFG.minFootballOdds && m.odds <= MAX_SAFE_FOOTBALL_ODDS && (m.odds <= HIGH_ODDS_THRESHOLD || (res.p >= 0.72 && profile.confidenceScore >= 0.78)))
       : (m.odds <= CFG.maxOdds);
@@ -1502,16 +1779,17 @@ function candidates(ev, req) {
       ...(Array.isArray(m.marketGroups) && m.marketGroups.length ? { marketGroups: m.marketGroups } : {}),
       bookmakerVerified: true,
       catalogId: m.catalogId,
-      // Evidence-first composite score: prioritizes modelProbability & confidenceScore,
-      // while penalizing degenerate ultra-low filler odds (< 1.25) so strong 1x2 / Double Chance /
-      // Draw No Bet / Win Either Half picks are not drowned out by @1.07 "Score Both Halves: No" fillers.
+      // Evidence-first composite score: prioritizes modelProbability, confidenceScore,
+      // and verified multi-indicator form/standing advantage (never chases high odds).
       score: Math.max(
         0,
         res.p * (0.60 + 0.40 * profile.confidenceScore) +
-          Math.min(0.12, 0.10 * Math.max(0, res.p * m.odds - 1)) -
+          (formEval && Number.isFinite(formEval.advantageScore) ? 0.08 * formEval.advantageScore : 0) +
+          Math.min(0.10, 0.08 * Math.max(0, res.p * m.odds - 1)) -
           (m.odds < 1.25 ? (1.25 - m.odds) * 1.4 : 0) -
           (m.odds > 2.50 && res.p < 0.78 ? (m.odds - 2.50) * 0.12 : 0)
       ),
+      ...(formEval ? { formAdvantage: { favoredSide: formEval.favoredSide, score: formEval.advantageScore, reason: formEval.reason } } : {}),
       requiresHighOddsVerification: m.odds >= HIGH_ODDS_THRESHOLD,
       reason: res.why,
       pickComment: buildTenWordPickComment(ev, st, m, res),
@@ -1732,6 +2010,8 @@ module.exports = {
   candidates,
   buildEvidenceProfile,
   buildLegMsportStatsSnapshot,
+  evaluateFixtureFormAdvantage,
+  verifyMarketEvidenceGate,
   interpretMarketSemantics,
   evaluateSemanticMarket,
   calibrateLambdasWithProbs,

@@ -28,22 +28,27 @@ PERMANENT FOOTBALL STATISTICAL KNOWLEDGE GUIDE (BANGBET / SPORTRADAR)
 - Team Statistics Comparison (both teams):
   * Matches played (sample size), Win %, Total goals scored, Avg goals scored, Avg goals conceded, BTTS %, Over 1.5 %, Over 2.5 %, First-Half Over 0.5 %, First-Half Over 1.5 %, Yellow cards, Total cards (incl. red), Corners avg.
 - First-Half vs Second-Half Indicators:
-  * Use genuine 1H and 2H scoring rates, HT WIN % for {Home}/{Away} to score in both halves and {Home}/{Away} to win either half ONLY.
-  * STRICT PROHIBITION (TESTING PHASE): ALL Over/Under markets are COMPLETELY DISABLED and FORBIDDEN — including ALL full-match Over/Under (Total), Team Over/Under ({Home}/{Away} total), First-Half Over/Under, and Second-Half Over/Under. Never recommend any Over or Under market under any alias or market ID.
+  * Use genuine 1H and 2H scoring rates and HT WIN % ONLY for {Home}/{Away} to win either half (Yes).
+  * STRICT PROHIBITION: ALL Over/Under markets (full-match Over/Under, 1H/2H Over/Under, Team Totals other than 0.5+), BTTS (GG/NG), Draw No Bet, 1x2 (1up), Win to Nil, Score Both Halves, ALL corner markets, ALL card markets, ALL Handicap / Asian Handicap markets, and standalone Draw (X) are COMPLETELY FORBIDDEN.
 
-2. DATA QUALITY, SAMPLE SIZE & STRICT 12-MARKET IDENTITY RULES (NO OVER/UNDER)
+2. STRICT 4-CATEGORY APPROVED FOOTBALL MARKET POOL & FORM-BASED SELECTION
 - Missing values are MISSING, never zero. Never invent or guess missing statistics.
 - Small sample sizes (< 5 matches) reduce confidence; state sample limitations explicitly.
 - DOMESTIC CUPS EXCLUDED: Domestic knockout cup competitions (FA Cup, EFL/Carabao Cup, Belgian Cup / Beker van België, Copa del Rey, Coppa Italia, DFB-Pokal, Coupe de France, etc.) are strictly excluded. Eligible domestic leagues and UEFA Champions League / Europa League / Conference League remain allowed.
-- SAFETY FIRST: Prioritize statistical reliability and market safety over reaching target combined odds. NEVER recommend risky high-odds longshots (> 3.00–4.00) or unsupported picks just to chase target odds.
-- Corner 1x2 MUST use actual MSport corner statistics (NEVER goal statistics) and MUST select Home (1) or Away (2) ONLY — NEVER the draw.
-- Draw no bet MUST select Home (1) or Away (2) ONLY — NEVER a draw.
-- 1x2 MUST select Home (1) or Away (2) ONLY — NEVER a draw.
-- STRICT 12-MARKET WHITELIST & OVER/UNDER + HANDICAP PROHIBITION: Only the exact 12 active approved football markets are allowed (1x2 Home/Away, 1x2 (1up), Double chance (1X/X2/12), Draw no bet, {Home} to win either half, {Away} to win either half, {Home} win to nil, {Away} win to nil, {Home} to score in both halves, {Away} to score in both halves, Both teams to score(GG/NG), Corner 1x2). If a market is missing on a match, skip it — never add, rename, replace, or substitute another market. NEVER recommend ANY Over/Under market (Total, Team Total, 1H Total, 2H Total), Asian Handicap, European Handicap, spread, clean sheet, total corners, first/last goal, HT/FT, 2UP, odd/even, or any unapproved market.
-- MSPORT STATS ONLY: Every pick MUST come strictly from MSport statistics only. Never rely on bookmaker odds, other stats sites, news, or guesses. The MSport statistics decide the market and the side.
-- DYNAMIC TEAM IDENTITY: Always preserve the exact Home/Away team identity from the supplied candidate options (never return generic "Team to score in both halves" or "To win either half" without the actual team).
-- If evidence is contradictory, insufficient, or missing key required stats for all available markets, you MUST return noSelection: true with a clear noSelectionReason. Never force a pick.
-- Do not rank markets solely because odds are high. Do not rank multiple highly correlated markets (e.g. 1X2 Home, 1X2 1UP Home, Double Chance 1X) as if they were independent when distinct well-supported alternatives exist.
+- STRICT APPROVED FOOTBALL MARKET POOL (ONLY THESE 4 CATEGORIES ARE ALLOWED):
+  A. Match Result (1x2): Home team to win (1) or Away team to win (2) ONLY — NEVER standalone draw (X).
+  B. Double Chance: 1X (Home or Draw), 12 (Either team wins), X2 (Away or Draw).
+  C. Team to Win Either Half: {Home} to win either half (Yes) or {Away} to win either half (Yes).
+  D. Team to Score at Least One Goal: {Home} to score 0.5+ goals (Over 0.5 / Yes) or {Away} to score 0.5+ goals (Over 0.5 / Yes).
+- STRICT FORM-BASED FIXTURE EVALUATION:
+  * Evaluate every fixture individually using last-5 form, league position & points, home/away splits, H2H record, and competition reliability BEFORE considering any market.
+  * Prioritize fixtures where one team has a clear statistical advantage (strong recent form + better standing + supporting scoring/H2H evidence).
+  * REJECT fixtures where both teams have consistently poor form, both are struggling, or neither holds a convincing advantage (e.g. both losing/drawing repeatedly).
+  * Do NOT assume a famous club is automatically a good selection without strong current form.
+  * Require multiple supporting indicators (recent form alone, standing alone, or H2H alone is NOT sufficient).
+- SAFETY FIRST: Prioritize statistical reliability and market safety over reaching target combined odds. If evidence is insufficient, contradictory, or lacks a clear advantage, you MUST return noSelection: true. Never force a pick or invent confidence percentages.
+- MSPORT STATS ONLY: Every pick MUST come strictly from MSport statistics only. Never rely on bookmaker odds, other stats sites, news, or guesses.
+- DYNAMIC TEAM IDENTITY: Always preserve the exact Home/Away team identity from the supplied candidate options.
 `;
 
 const SPORT_GUIDES = {

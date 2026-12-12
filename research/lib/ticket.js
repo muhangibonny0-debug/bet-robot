@@ -2,12 +2,18 @@
 const { CFG } = require('./analyze');
 const { norm } = require('./util');
 
-// Legs limit temporarily lifted to BangBet's 50-selection betslip maximum while keeping
-// strict quality and minimum-odds (>= 1.25 for football) enforcement.
-const MAX_TICKET_SELECTIONS = 50;
+// Hard maximum selections per ticket based on requested combined odds:
+//   - <= 50 odds:       max 10 selections
+//   - > 50 up to 100:   max 17 selections
+//   - > 100 up to 200+: max 25 selections
+// These are hard maximums, NOT targets — tickets may contain fewer selections.
+const MAX_TICKET_SELECTIONS = 25;
 
-function maxSelectionsForTarget(_target) {
-  return MAX_TICKET_SELECTIONS;
+function maxSelectionsForTarget(target) {
+  const t = Number(target) || 0;
+  if (t > 100) return 25;
+  if (t > 50) return 17;
+  return 10;
 }
 
 function bandFor(target) {
@@ -35,21 +41,11 @@ function bandFor(target) {
 // Correlation group for checking whether two approved markets on the same fixture are genuinely independent.
 function exposureGroupForMarket(marketId) {
   const id = String(marketId || '').toLowerCase();
-  if (
-    id === 'match_result_1x2_1up' ||
-    id === 'double_chance' ||
-    id === 'draw_no_bet' ||
-    id === 'home_win_to_nil' ||
-    id === 'away_win_to_nil'
-  ) {
+  if (id === 'match_result_1x2' || id === 'double_chance') {
     return 'match_result';
   }
-  if (id === 'total_goals') return 'total_goals';
-  if (id === 'home_team_total' || id === 'away_team_total') return 'team_total';
-  if (id === 'btts') return 'btts';
-  if (id === 'home_score_both_halves' || id === 'away_score_both_halves') return 'score_both_halves';
   if (id === 'home_win_either_half' || id === 'away_win_either_half') return 'win_either_half';
-  if (id === 'corner_1x2') return 'corners';
+  if (id === 'home_team_to_score_0_5' || id === 'away_team_to_score_0_5') return 'team_to_score_0_5';
   return id || 'other';
 }
 

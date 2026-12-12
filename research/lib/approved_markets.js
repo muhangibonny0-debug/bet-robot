@@ -27,18 +27,12 @@ const { norm, sameTeam, toks } = require('./util');
 const mkLib = require('./market_knowledge');
 
 const APPROVED_MARKET_IDS = Object.freeze([
-  'match_result_1x2',        // 1. 1x2 — Home Team to Win (1) or Away Team to Win (2)
-  'match_result_1x2_1up',    // 2. 1x2 (1up)
-  'double_chance',           // 3. Double chance (1X, X2, 12)
-  'draw_no_bet',             // 4. Draw no bet (Home or Away only — NEVER draw)
-  'home_win_either_half',    // 5. {Home} to win either half
-  'away_win_either_half',    // 6. {Away} to win either half
-  'home_win_to_nil',         // 7. {Home} win to nil
-  'away_win_to_nil',         // 8. {Away} win to nil
-  'home_score_both_halves',  // 9. {Home} to score in both halves
-  'away_score_both_halves',  // 10. {Away} to score in both halves
-  'btts',                    // 11. Both teams to score(GG/NG)
-  'corner_1x2',              // 12. Corner 1x2 (Home or Away only — NEVER draw)
+  'match_result_1x2',       // A. Match Result: Home (1) or Away (2) ONLY — NEVER draw (X)
+  'double_chance',          // B. Double Chance: 1X, 12, X2
+  'home_win_either_half',   // C1. {Home} to win either half (Yes)
+  'away_win_either_half',   // C2. {Away} to win either half (Yes)
+  'home_team_to_score_0_5', // D1. {Home} to score 0.5+ goals (at least 1 goal)
+  'away_team_to_score_0_5', // D2. {Away} to score 0.5+ goals (at least 1 goal)
 ]);
 
 // -----------------------------------------------------------------------------
@@ -159,146 +153,14 @@ function settleWinEitherHalf(teamGoals1H, oppGoals1H, teamGoals2H, oppGoals2H, y
 }
 
 // -----------------------------------------------------------------------------
-// EXACT CENTRAL MARKET DICTIONARY (ALL 16 APPROVED FOOTBALL MARKETS)
+// EXACT CENTRAL MARKET DICTIONARY (STRICTLY 4 APPROVED FOOTBALL CATEGORIES / 6 IDs)
 // -----------------------------------------------------------------------------
 
 const APPROVED_MARKETS = Object.freeze({
-  // 1. Corner 1x2 — Home or Away only. Never the draw.
-  corner_1x2: {
-    id: 'corner_1x2',
-    index: 1,
-    name: 'Corner 1x2',
-    shortName: 'Corner 1x2',
-    sport: 'football',
-    marketFamily: 'corners',
-    period: 'ft',
-    teamSpecific: false,
-    hasLine: false,
-    aliases: ['corner 1x2', 'corners 1x2', 'most corners', 'corner match bet', '1x2 corners', 'corners result'],
-    outcomes: ['H', 'A'],
-    requiredParams: ['side'],
-    relevantStats: ['home_corners_avg', 'away_corners_avg'],
-    settlementRules: 'Which team gets more corners: Home (1) or Away (2) ONLY. Never the draw.',
-    settle: settleCorner1x2,
-  },
-  // 2. Draw no bet — Home (1) or Away (2) only. Never a draw.
-  draw_no_bet: {
-    id: 'draw_no_bet',
-    index: 2,
-    name: 'Draw no bet',
-    shortName: 'Draw no bet',
-    sport: 'football',
-    marketFamily: 'result',
-    period: 'ft',
-    teamSpecific: false,
-    hasLine: false,
-    aliases: ['draw no bet', 'dnb'],
-    outcomes: ['H', 'A'],
-    requiredParams: ['side'],
-    relevantStats: ['team_form', 'home_away_form', 'h2h', 'goals_scored_conceded', 'standings', 'win_probabilities'],
-    settlementRules: 'Match winner with no draw: Home (1) or Away (2) ONLY. A draw returns the stake.',
-    settle: settleDrawNoBet,
-  },
-  // 3. {Away} win to nil
-  away_win_to_nil: {
-    id: 'away_win_to_nil',
-    index: 5,
-    name: 'Away win to nil',
-    shortName: 'Away win to nil',
-    sport: 'football',
-    marketFamily: 'win_to_nil',
-    period: 'ft',
-    teamSpecific: true,
-    expectedTeamSide: 'A',
-    hasLine: false,
-    aliases: ['away win to nil', 'away team win to nil', 'away to win to nil', '{away} win to nil', '{away} to win to nil'],
-    outcomes: ['Y', 'N'],
-    requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['away_win_rate', 'away_clean_sheet_rate', 'goals_scored_conceded', 'win_probabilities'],
-    settlementRules: 'The away team wins full-time and the home team does not score (awayGoals > 0 and homeGoals == 0).',
-    settle: settleWinToNil,
-  },
-  // 6. {Home} win to nil
-  home_win_to_nil: {
-    id: 'home_win_to_nil',
-    index: 6,
-    name: 'Home win to nil',
-    shortName: 'Home win to nil',
-    sport: 'football',
-    marketFamily: 'win_to_nil',
-    period: 'ft',
-    teamSpecific: true,
-    expectedTeamSide: 'H',
-    hasLine: false,
-    aliases: ['home win to nil', 'home team win to nil', 'home to win to nil', '{home} win to nil', '{home} to win to nil'],
-    outcomes: ['Y', 'N'],
-    requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['home_win_rate', 'home_clean_sheet_rate', 'goals_scored_conceded', 'win_probabilities'],
-    settlementRules: 'The home team wins full-time and the away team does not score (homeGoals > 0 and awayGoals == 0).',
-    settle: settleWinToNil,
-  },
-  // 7. {Away} to score in both halves
-  away_score_both_halves: {
-    id: 'away_score_both_halves',
-    index: 7,
-    name: 'Away to score in both halves',
-    shortName: 'Away score both halves',
-    sport: 'football',
-    marketFamily: 'team_both_halves',
-    period: 'ft',
-    requiresHalfStats: true,
-    teamSpecific: true,
-    expectedTeamSide: 'A',
-    hasLine: false,
-    aliases: ['away team to score in both halves', 'away to score in both halves', '{away} to score in both halves'],
-    outcomes: ['Y', 'N'],
-    requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['first_half_away_goals', 'second_half_away_goals', 'away_goals_scored_avg', 'home_goals_conceded_avg'],
-    settlementRules: 'The away team scores >= 1 goal in the first half and again in the second half.',
-    settle: settleScoreInBothHalves,
-  },
-  // 8. {Home} to score in both halves
-  home_score_both_halves: {
-    id: 'home_score_both_halves',
-    index: 8,
-    name: 'Home to score in both halves',
-    shortName: 'Home score both halves',
-    sport: 'football',
-    marketFamily: 'team_both_halves',
-    period: 'ft',
-    requiresHalfStats: true,
-    teamSpecific: true,
-    expectedTeamSide: 'H',
-    hasLine: false,
-    aliases: ['home team to score in both halves', 'home to score in both halves', '{home} to score in both halves'],
-    outcomes: ['Y', 'N'],
-    requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['first_half_home_goals', 'second_half_home_goals', 'home_goals_scored_avg', 'away_goals_conceded_avg'],
-    settlementRules: 'The home team scores >= 1 goal in the first half and again in the second half.',
-    settle: settleScoreInBothHalves,
-  },
-  // 11. Both teams to score(GG/NG)
-  btts: {
-    id: 'btts',
-    index: 11,
-    name: 'Both teams to score(GG/NG)',
-    shortName: 'BTTS (GG/NG)',
-    sport: 'football',
-    marketFamily: 'btts',
-    period: 'ft',
-    teamSpecific: false,
-    hasLine: false,
-    aliases: ['both teams to score', 'both teams to score(gg/ng)', 'both teams to score (gg/ng)', 'btts', 'gg/ng', 'gg ng'],
-    outcomes: ['Y', 'N'],
-    requiredParams: ['yesNo'],
-    relevantStats: ['btts_pct', 'clean_sheet_rate', 'failed_to_score_rate', 'goals_scored_conceded', 'h2h_btts'],
-    settlementRules: 'Yes (GG) if both teams score >= 1 goal; No (NG) if at least one team does not score.',
-    settle: settleBtts,
-  },
-  // 12. 1x2 — Full-time Match Result (Home Team to Win or Away Team to Win)
+  // A. Match Result — Home (1) or Away (2) ONLY. Standalone draw (X) is strictly prohibited.
   match_result_1x2: {
     id: 'match_result_1x2',
-    index: 12,
+    index: 1,
     name: '1x2',
     shortName: '1x2',
     sport: 'football',
@@ -310,33 +172,13 @@ const APPROVED_MARKETS = Object.freeze({
     outcomes: ['H', 'A'],
     requiredParams: ['side'],
     relevantStats: ['team_form', 'home_away_form', 'h2h', 'goals_scored_conceded', 'standings', 'win_probabilities'],
-    settlementRules: 'Full-time match winner: Home (1) or Away (2) ONLY.',
+    settlementRules: 'Full-time match winner: Home (1) or Away (2) ONLY. Draw (X) is strictly prohibited.',
     settle: settle1x2,
   },
-  // 13. 1x2 (1up)
-  match_result_1x2_1up: {
-    id: 'match_result_1x2_1up',
-    index: 13,
-    name: '1x2 (1up)',
-    shortName: '1x2 (1up)',
-    sport: 'football',
-    marketFamily: 'result',
-    period: 'ft',
-    earlyWinRule: '1UP',
-    leadThreshold: 1,
-    teamSpecific: false,
-    hasLine: false,
-    aliases: ['1x2 (1up)', '1x2 1up', '1x2 - 1up', '1up', '1x2 early payout 1up', '1 goal ahead early payout'],
-    outcomes: ['H', 'X', 'A'],
-    requiredParams: ['side'],
-    relevantStats: ['goals_scored_conceded', 'scoring_first_ability', 'team_form', 'h2h', 'win_probabilities'],
-    settlementRules: 'Match result with 1UP early payout: Home (1) or Away (2) wins early if that team goes 1 goal up or wins at full time; Draw (X) settles on full-time draw.',
-    settle: (h, a, o, ls) => settle1x2EarlyPayout(h, a, o, 1, ls),
-  },
-  // 14. Double chance
+  // B. Double Chance — 1X, 12, X2
   double_chance: {
     id: 'double_chance',
-    index: 14,
+    index: 2,
     name: 'Double chance',
     shortName: 'Double chance',
     sport: 'football',
@@ -347,14 +189,14 @@ const APPROVED_MARKETS = Object.freeze({
     aliases: ['double chance', 'dc'],
     outcomes: ['1X', 'X2', '12'],
     requiredParams: ['side'],
-    relevantStats: ['team_form', 'home_away_form', 'h2h', 'goals_scored_conceded', 'win_probabilities', 'draw_rate'],
+    relevantStats: ['team_form', 'home_away_form', 'h2h', 'goals_scored_conceded', 'standings', 'win_probabilities', 'draw_rate'],
     settlementRules: 'Two results in one: 1X (home or draw), X2 (draw or away), or 12 (home or away).',
     settle: settleDoubleChance,
   },
-  // 15. {Home} to win either half
+  // C1. {Home} to win either half (Yes ONLY)
   home_win_either_half: {
     id: 'home_win_either_half',
-    index: 15,
+    index: 3,
     name: 'Home to win either half',
     shortName: 'Home win either half',
     sport: 'football',
@@ -365,16 +207,16 @@ const APPROVED_MARKETS = Object.freeze({
     expectedTeamSide: 'H',
     hasLine: false,
     aliases: ['home to win either half', 'home team to win either half', 'home win either half', '{home} to win either half', '{home} win either half'],
-    outcomes: ['Y', 'N'],
+    outcomes: ['Y'],
     requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['first_half_home_goals', 'second_half_home_goals', 'first_half_away_goals', 'second_half_away_goals', 'ht_win_pct'],
-    settlementRules: 'The home team wins the first half or the second half (Yes / No).',
+    relevantStats: ['first_half_home_goals', 'second_half_home_goals', 'first_half_away_goals', 'second_half_away_goals', 'ht_win_pct', 'team_form', 'standings'],
+    settlementRules: 'The home team wins the first half or the second half (Yes).',
     settle: settleWinEitherHalf,
   },
-  // 16. {Away} to win either half
+  // C2. {Away} to win either half (Yes ONLY)
   away_win_either_half: {
     id: 'away_win_either_half',
-    index: 16,
+    index: 4,
     name: 'Away to win either half',
     shortName: 'Away win either half',
     sport: 'football',
@@ -385,11 +227,51 @@ const APPROVED_MARKETS = Object.freeze({
     expectedTeamSide: 'A',
     hasLine: false,
     aliases: ['away to win either half', 'away team to win either half', 'away win either half', '{away} to win either half', '{away} win either half'],
-    outcomes: ['Y', 'N'],
+    outcomes: ['Y'],
     requiredParams: ['teamSide', 'selectedTeam', 'yesNo'],
-    relevantStats: ['first_half_away_goals', 'second_half_away_goals', 'first_half_home_goals', 'second_half_home_goals', 'ht_win_pct'],
-    settlementRules: 'The away team wins the first half or the second half (Yes / No).',
+    relevantStats: ['first_half_away_goals', 'second_half_away_goals', 'first_half_home_goals', 'second_half_home_goals', 'ht_win_pct', 'team_form', 'standings'],
+    settlementRules: 'The away team wins the first half or the second half (Yes).',
     settle: settleWinEitherHalf,
+  },
+  // D1. {Home} to score 0.5+ goals (at least one goal by Home team)
+  home_team_to_score_0_5: {
+    id: 'home_team_to_score_0_5',
+    index: 5,
+    name: 'Home total',
+    shortName: 'Home to score 0.5+',
+    sport: 'football',
+    marketFamily: 'team_to_score_0_5',
+    period: 'ft',
+    teamSpecific: true,
+    expectedTeamSide: 'H',
+    hasLine: true,
+    fixedLine: 0.5,
+    aliases: ['home total', 'home team total', 'home goals', 'home team goals', 'home to score', 'home team to score', '{home} total', '{home} goals', '{home} to score'],
+    outcomes: ['O:0.5'],
+    requiredParams: ['teamSide', 'selectedTeam', 'dir', 'line'],
+    relevantStats: ['home_goals_scored_avg', 'away_goals_conceded_avg', 'team_form', 'standings', 'h2h', 'fts_pct'],
+    settlementRules: 'The home team scores at least one goal (Over 0.5 home team goals).',
+    settle: (homeGoals) => settleTeamTotal(homeGoals, 0.5, 'O'),
+  },
+  // D2. {Away} to score 0.5+ goals (at least one goal by Away team)
+  away_team_to_score_0_5: {
+    id: 'away_team_to_score_0_5',
+    index: 6,
+    name: 'Away total',
+    shortName: 'Away to score 0.5+',
+    sport: 'football',
+    marketFamily: 'team_to_score_0_5',
+    period: 'ft',
+    teamSpecific: true,
+    expectedTeamSide: 'A',
+    hasLine: true,
+    fixedLine: 0.5,
+    aliases: ['away total', 'away team total', 'away goals', 'away team goals', 'away to score', 'away team to score', '{away} total', '{away} goals', '{away} to score'],
+    outcomes: ['O:0.5'],
+    requiredParams: ['teamSide', 'selectedTeam', 'dir', 'line'],
+    relevantStats: ['away_goals_scored_avg', 'home_goals_conceded_avg', 'team_form', 'standings', 'h2h', 'fts_pct'],
+    settlementRules: 'The away team scores at least one goal (Over 0.5 away team goals).',
+    settle: (awayGoals) => settleTeamTotal(awayGoals, 0.5, 'O'),
   },
 });
 
@@ -734,34 +616,29 @@ function matchApprovedMarket(title, label, ev = {}) {
   );
 
   // ---------------------------------------------------------------------------
-  // MARKET 1: CORNER 1X2 (Home or Away ONLY — NEVER the draw; NO other corner markets)
+  // STRICT PROHIBITION: ALL CORNER MARKETS, CARD MARKETS, BTTS, DNB, 1UP, WIN TO NIL, BOTH HALVES
   // ---------------------------------------------------------------------------
   if (/\bcorners?\b/.test(tCore) || /\bcorners?\b/.test(l)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'unapproved_half_corner_market', rawTitle, rawLabel };
-    }
-    if (/\b(1x2|most\s+corners|corner\s+match\s+bet|corners?\s+result|corners?\s+winner)\b/.test(tCore) && !/\b(total|over|under)\b/.test(tCore)) {
-      const side = detectTeamSideInText(rawLabel, ev);
-      if (side === 'X') {
-        return { approved: false, reason: 'prohibited_corner_1x2_draw', rawTitle, rawLabel };
-      }
-      if (side === 'H' || side === 'A') {
-        return {
-          approved: true,
-          approvedMarketId: 'corner_1x2',
-          marketName: APPROVED_MARKETS.corner_1x2.name,
-          period: 'ft',
-          side,
-          canonicalOutcome: side,
-        };
-      }
-      return { approved: false, reason: 'unrecognized_corner_1x2_outcome', rawTitle, rawLabel };
-    }
-    return { approved: false, reason: 'unapproved_corner_market', rawTitle, rawLabel };
+    return { approved: false, reason: 'prohibited_corner_market', rawTitle, rawLabel };
+  }
+  if (/\bscore in both halves\b|\bboth halves\b/.test(tCore)) {
+    return { approved: false, reason: 'prohibited_score_both_halves_market', rawTitle, rawLabel };
+  }
+  if (/\bwin to nil\b/.test(tCore)) {
+    return { approved: false, reason: 'prohibited_win_to_nil_market', rawTitle, rawLabel };
+  }
+  if (/^(both teams to score|both teams score|both teams to score gg ng|btts|gg ng)$/.test(tCore) || /\bboth teams to score\b|\bbtts\b|\bgg\s*\/?\s*ng\b/.test(tCore)) {
+    return { approved: false, reason: 'prohibited_btts_market', rawTitle, rawLabel };
+  }
+  if (/^(draw no bet|dnb)$/.test(tCore)) {
+    return { approved: false, reason: 'prohibited_draw_no_bet_market', rawTitle, rawLabel };
+  }
+  if (/\b1\s*up\b|\b1\s*goal\s*ahead\b/.test(tCore)) {
+    return { approved: false, reason: 'prohibited_1up_market', rawTitle, rawLabel };
   }
 
   // ---------------------------------------------------------------------------
-  // MARKETS 15 & 16: {HOME} / {AWAY} TO WIN EITHER HALF (Full-match ONLY)
+  // CATEGORY C: {HOME} / {AWAY} TO WIN EITHER HALF (Full-match ONLY, Yes ONLY)
   // ---------------------------------------------------------------------------
   if (/\b(?:to\s+)?win\s+(?:either|any|a)\s+half\b/.test(tCore)) {
     if (period !== 'ft') {
@@ -779,8 +656,8 @@ function matchApprovedMarket(title, label, ev = {}) {
       const labelSideOnly = detectTeamSideInText(rawLabel, ev);
       if (labelSideOnly === resolved.teamSide && !/\b(yes|no)\b/i.test(rawLabel)) yn = 'Y';
     }
-    if (yn !== 'Y' && yn !== 'N') {
-      return { approved: false, reason: 'unrecognized_win_either_half_outcome', rawTitle, rawLabel };
+    if (yn !== 'Y') {
+      return { approved: false, reason: yn === 'N' ? 'prohibited_win_either_half_no_outcome' : 'unrecognized_win_either_half_outcome', rawTitle, rawLabel };
     }
     const id = resolved.teamSide === 'H' ? 'home_win_either_half' : 'away_win_either_half';
     return {
@@ -791,159 +668,14 @@ function matchApprovedMarket(title, label, ev = {}) {
       period: 'ft',
       teamSide: resolved.teamSide,
       selectedTeam: resolved.selectedTeam,
-      side: yn,
-      yesNo: yn,
-      canonicalOutcome: `${resolved.teamSide}:${yn}`,
+      side: 'Y',
+      yesNo: 'Y',
+      canonicalOutcome: `${resolved.teamSide}:Y`,
     };
   }
 
   // ---------------------------------------------------------------------------
-  // MARKETS 7 & 8: {HOME} / {AWAY} TO SCORE IN BOTH HALVES (Full-match ONLY)
-  // ---------------------------------------------------------------------------
-  if (/\bscore in both halves\b|\bboth halves\b/.test(tCore)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'invalid_period_for_score_both_halves', rawTitle, rawLabel };
-    }
-    // Reject match-wide "Both teams to score in both halves" or "Goals in both halves"
-    if (/\bboth teams\b|\bgoals in both halves\b/.test(tCore)) {
-      return { approved: false, reason: 'unapproved_match_both_halves_market', rawTitle, rawLabel };
-    }
-    const resolved = resolveStrictTeamIdentity(rawTitle, rawLabel, ev);
-    if (!resolved.ok) {
-      return { approved: false, reason: resolved.reason, rawTitle, rawLabel };
-    }
-    let yn = parseYesNoOutcome(rawLabel);
-    if (!yn) {
-      // If heading is "To score in both halves" and outcome is purely the team name (meaning Yes)
-      const labelSideOnly = detectTeamSideInText(rawLabel, ev);
-      if (labelSideOnly === resolved.teamSide && !/\b(yes|no)\b/i.test(rawLabel)) yn = 'Y';
-    }
-    if (yn !== 'Y' && yn !== 'N') {
-      return { approved: false, reason: 'unrecognized_score_both_halves_outcome', rawTitle, rawLabel };
-    }
-    const id = resolved.teamSide === 'H' ? 'home_score_both_halves' : 'away_score_both_halves';
-    return {
-      approved: true,
-      approvedMarketId: id,
-      marketName: APPROVED_MARKETS[id].name,
-      resolvedMarketLabel: buildResolvedLabel(id, resolved.selectedTeam),
-      period: 'ft',
-      teamSide: resolved.teamSide,
-      selectedTeam: resolved.selectedTeam,
-      side: yn,
-      yesNo: yn,
-      canonicalOutcome: `${resolved.teamSide}:${yn}`,
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // MARKETS 5 & 6: {HOME} / {AWAY} WIN TO NIL (Full-match ONLY)
-  // ---------------------------------------------------------------------------
-  if (/\bwin to nil\b/.test(tCore)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'unapproved_half_win_to_nil_market', rawTitle, rawLabel };
-    }
-    const resolved = resolveStrictTeamIdentity(rawTitle, rawLabel, ev);
-    if (!resolved.ok) {
-      return { approved: false, reason: resolved.reason, rawTitle, rawLabel };
-    }
-    let yn = parseYesNoOutcome(rawLabel);
-    if (!yn) {
-      const labelSideOnly = detectTeamSideInText(rawLabel, ev);
-      if (labelSideOnly === resolved.teamSide && !/\b(yes|no)\b/i.test(rawLabel)) yn = 'Y';
-    }
-    if (yn !== 'Y' && yn !== 'N') {
-      return { approved: false, reason: 'unrecognized_win_to_nil_outcome', rawTitle, rawLabel };
-    }
-    const id = resolved.teamSide === 'H' ? 'home_win_to_nil' : 'away_win_to_nil';
-    return {
-      approved: true,
-      approvedMarketId: id,
-      marketName: APPROVED_MARKETS[id].name,
-      resolvedMarketLabel: buildResolvedLabel(id, resolved.selectedTeam),
-      period: 'ft',
-      teamSide: resolved.teamSide,
-      selectedTeam: resolved.selectedTeam,
-      side: yn,
-      yesNo: yn,
-      canonicalOutcome: `${resolved.teamSide}:${yn}`,
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // MARKET 11: BOTH TEAMS TO SCORE(GG/NG) (Full-match ONLY)
-  // ---------------------------------------------------------------------------
-  if (/^(both teams to score|both teams score|both teams to score gg ng|btts|gg ng)$/.test(tCore)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'unapproved_half_btts_market', rawTitle, rawLabel };
-    }
-    const yn = parseYesNoOutcome(rawLabel);
-    if (yn !== 'Y' && yn !== 'N') {
-      return { approved: false, reason: 'unrecognized_btts_outcome', rawTitle, rawLabel };
-    }
-    return {
-      approved: true,
-      approvedMarketId: 'btts',
-      marketName: APPROVED_MARKETS.btts.name,
-      period: 'ft',
-      side: yn,
-      yesNo: yn,
-      canonicalOutcome: yn,
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // MARKET 2: DRAW NO BET (Full-match ONLY, Home (1) or Away (2) ONLY — NEVER draw)
-  // ---------------------------------------------------------------------------
-  if (/^(draw no bet|dnb)$/.test(tCore)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'unapproved_half_draw_no_bet_market', rawTitle, rawLabel };
-    }
-    const side = detectTeamSideInText(rawLabel, ev);
-    if (side === 'X') {
-      return { approved: false, reason: 'prohibited_draw_no_bet_draw', rawTitle, rawLabel };
-    }
-    if (side === 'H' || side === 'A') {
-      return {
-        approved: true,
-        approvedMarketId: 'draw_no_bet',
-        marketName: APPROVED_MARKETS.draw_no_bet.name,
-        period: 'ft',
-        side,
-        canonicalOutcome: side,
-      };
-    }
-    return { approved: false, reason: 'unrecognized_dnb_outcome', rawTitle, rawLabel };
-  }
-
-  // ---------------------------------------------------------------------------
-  // MARKET 13: 1X2 (1UP) (Full-match ONLY, preserves 1UP early-win rule)
-  // ---------------------------------------------------------------------------
-  if (/\b1\s*up\b|\b1\s*goal\s*ahead\b/.test(tCore)) {
-    if (period !== 'ft') {
-      return { approved: false, reason: 'unapproved_half_1up_market', rawTitle, rawLabel };
-    }
-    if (/\b(double chance|total|over|under)\b/.test(tCore)) {
-      return { approved: false, reason: 'unapproved_1up_variant', rawTitle, rawLabel };
-    }
-    const side = detectTeamSideInText(rawLabel, ev);
-    if (side === 'H' || side === 'X' || side === 'A') {
-      return {
-        approved: true,
-        approvedMarketId: 'match_result_1x2_1up',
-        marketName: APPROVED_MARKETS.match_result_1x2_1up.name,
-        period: 'ft',
-        earlyWinRule: '1UP',
-        leadThreshold: 1,
-        side,
-        canonicalOutcome: side,
-      };
-    }
-    return { approved: false, reason: 'unrecognized_1up_outcome', rawTitle, rawLabel };
-  }
-
-  // ---------------------------------------------------------------------------
-  // MARKET 14: DOUBLE CHANCE (Full-match ONLY)
+  // CATEGORY B: DOUBLE CHANCE (Full-match ONLY: 1X, 12, X2)
   // ---------------------------------------------------------------------------
   if (/^(double chance|dc)$/.test(tCore)) {
     if (period !== 'ft') {
@@ -964,7 +696,7 @@ function matchApprovedMarket(title, label, ev = {}) {
   }
 
   // ---------------------------------------------------------------------------
-  // MARKET: 1X2 — FULL-TIME MATCH RESULT (Home Team to Win / Away Team to Win)
+  // CATEGORY A: MATCH RESULT 1X2 (Full-match ONLY: Home (1) or Away (2) ONLY — NEVER draw X)
   // ---------------------------------------------------------------------------
   if (/^(1x2|1 x 2|match result|match winner|full time result|fulltime result|winner)$/.test(tCore)) {
     if (period !== 'ft') {
@@ -988,11 +720,82 @@ function matchApprovedMarket(title, label, ev = {}) {
   }
 
   // ---------------------------------------------------------------------------
-  // TEMPORARILY DISABLED: ALL OVER/UNDER MARKETS (FT, 1H, 2H, MATCH & TEAM TOTALS)
+  // CATEGORY D: TEAM TO SCORE AT LEAST ONE GOAL (Over 0.5 ONLY — Home or Away)
+  // Matches:
+  //   1) "{Home} total" / "Home total" / "Home Team Total Goals" + "Over 0.5" (strictly FT, Over, line === 0.5)
+  //   2) "{Home} to score" / "Home Team to Score" / "{Home} to score a goal" + "Yes" (strictly FT, Yes)
+  // Strictly REJECTS: Under 0.5, Over/Under 1.5+, full-match Over/Under, 1H/2H Over/Under.
   // ---------------------------------------------------------------------------
   const ou = parseOverUnderParams(rawTitle, rawLabel, ev);
-  if (ou || /\b(over|under|total\s+goals?|match\s+goals?)\b/i.test(rawTitle) || /\b(over|under)\s+\d+(?:\.\d+)?\b/i.test(rawLabel)) {
-    return { approved: false, reason: 'prohibited_over_under_market_disabled', rawTitle, rawLabel };
+  if (ou) {
+    if (period !== 'ft') {
+      return { approved: false, reason: 'prohibited_half_over_under_market', rawTitle, rawLabel };
+    }
+    if (ou.dir !== 'O' || Math.abs(ou.line - 0.5) > 0.001) {
+      return { approved: false, reason: 'prohibited_over_under_market', rawTitle, rawLabel };
+    }
+    // Must be explicitly team-specific (NEVER full-match "Total" Over 0.5!)
+    if (/^(total|total goals|goals|match goals|over under|goals over under)$/.test(tCore)) {
+      return { approved: false, reason: 'prohibited_match_total_over_under_market', rawTitle, rawLabel };
+    }
+    const isTeamTotalTitle = /\b(total|goals?|to score|score)\b/.test(tCore) && !/\b(match|both|combined)\b/.test(tCore);
+    if (isTeamTotalTitle) {
+      const resolved = resolveStrictTeamIdentity(rawTitle, rawLabel, ev);
+      if (resolved.ok) {
+        const id = resolved.teamSide === 'H' ? 'home_team_to_score_0_5' : 'away_team_to_score_0_5';
+        return {
+          approved: true,
+          approvedMarketId: id,
+          marketName: APPROVED_MARKETS[id].name,
+          resolvedMarketLabel: `${resolved.selectedTeam} to score 0.5+`,
+          period: 'ft',
+          teamSide: resolved.teamSide,
+          selectedTeam: resolved.selectedTeam,
+          dir: 'O',
+          line: 0.5,
+          side: 'O',
+          canonicalOutcome: `${resolved.teamSide}:O:0.5`,
+        };
+      }
+    }
+    return { approved: false, reason: 'prohibited_over_under_market', rawTitle, rawLabel };
+  }
+
+  // Explicit "{Home}/{Away} to score" (Yes) form of Team to Score at Least One Goal
+  if (/\bto score(?:\s+a\s+goal)?\b/.test(tCore) && !/\bboth\b|\bfirst\b|\blast\b|\bnext\b|\bclean\b|\bnil\b/.test(tCore)) {
+    if (period !== 'ft') {
+      return { approved: false, reason: 'prohibited_half_team_to_score_market', rawTitle, rawLabel };
+    }
+    const resolved = resolveStrictTeamIdentity(rawTitle, rawLabel, ev);
+    if (resolved.ok) {
+      let yn = parseYesNoOutcome(rawLabel);
+      if (!yn) {
+        const labelSideOnly = detectTeamSideInText(rawLabel, ev);
+        if (labelSideOnly === resolved.teamSide && !/\b(yes|no)\b/i.test(rawLabel)) yn = 'Y';
+      }
+      if (yn === 'Y') {
+        const id = resolved.teamSide === 'H' ? 'home_team_to_score_0_5' : 'away_team_to_score_0_5';
+        return {
+          approved: true,
+          approvedMarketId: id,
+          marketName: APPROVED_MARKETS[id].name,
+          resolvedMarketLabel: `${resolved.selectedTeam} to score 0.5+`,
+          period: 'ft',
+          teamSide: resolved.teamSide,
+          selectedTeam: resolved.selectedTeam,
+          dir: 'O',
+          line: 0.5,
+          side: 'O',
+          yesNo: 'Y',
+          canonicalOutcome: `${resolved.teamSide}:O:0.5`,
+        };
+      }
+      return { approved: false, reason: 'prohibited_team_to_score_no_outcome', rawTitle, rawLabel };
+    }
+  }
+
+  if (/\b(over|under|total\s+goals?|match\s+goals?)\b/i.test(rawTitle) || /\b(over|under)\s+\d+(?:\.\d+)?\b/i.test(rawLabel)) {
+    return { approved: false, reason: 'prohibited_over_under_market', rawTitle, rawLabel };
   }
 
   return { approved: false, reason: 'unapproved_market_type', rawTitle, rawLabel };
@@ -1140,54 +943,32 @@ function slipOutcomeSynonymsForLeg(leg, normalizeSlipText) {
     if (m.side === '1X' && home) out.add(normFn(`${home} or draw`));
     if (m.side === 'X2' && away) out.add(normFn(`draw or ${away}`));
     if (m.side === '12' && home && away) out.add(normFn(`${home} or ${away}`));
-  } else if (
-    id === 'match_result_1x2_1up' ||
-    id === 'draw_no_bet' ||
-    id === 'corner_1x2'
-  ) {
+  } else if (id === 'match_result_1x2') {
     if (m.side === 'H') {
       out.add('1');
       out.add('home');
       if (home) out.add(normFn(home));
-    } else if (m.side === 'X' && id === 'match_result_1x2_1up') {
-      out.add('x');
-      out.add('draw');
     } else if (m.side === 'A') {
       out.add('2');
       out.add('away');
       if (away) out.add(normFn(away));
     }
-  } else if (m.line != null && (m.dir === 'O' || m.dir === 'U')) {
-    const word = m.dir === 'O' ? 'over' : 'under';
-    out.add(normFn(`${word} ${m.line}`));
+  } else if (id === 'home_team_to_score_0_5' || id === 'away_team_to_score_0_5') {
+    out.add('over 0 5');
+    out.add('over 0.5');
+    out.add('yes');
     if (m.selectedTeam) {
-      out.add(normFn(`${m.selectedTeam} ${word} ${m.line}`));
+      out.add(normFn(`${m.selectedTeam} over 0.5`));
+      out.add(normFn(`${m.selectedTeam} yes`));
+      out.add(normFn(m.selectedTeam));
     }
-  } else if (id === 'btts') {
-    if (m.yesNo === 'Y') {
-      out.add('yes');
-      out.add('gg');
-    } else if (m.yesNo === 'N') {
-      out.add('no');
-      out.add('ng');
-    }
-  } else if (
-    id === 'home_score_both_halves' ||
-    id === 'away_score_both_halves' ||
-    id === 'home_win_to_nil' ||
-    id === 'away_win_to_nil' ||
-    id === 'home_win_either_half' ||
-    id === 'away_win_either_half'
-  ) {
+  } else if (id === 'home_win_either_half' || id === 'away_win_either_half') {
     if (m.yesNo === 'Y') {
       out.add('yes');
       if (m.selectedTeam) {
         out.add(normFn(`${m.selectedTeam} yes`));
         out.add(normFn(m.selectedTeam));
       }
-    } else if (m.yesNo === 'N') {
-      out.add('no');
-      if (m.selectedTeam) out.add(normFn(`${m.selectedTeam} no`));
     }
   }
 
@@ -1292,15 +1073,28 @@ function validateFootballLegStrict(leg) {
   if (mid && !def) {
     return { valid: false, reason: 'unapproved_football_market_id' };
   }
-  // STRICT RULE: Corner 1x2 and Draw no bet allow Home or Away ONLY — NEVER the draw.
-  if (def && (def.id === 'corner_1x2' || def.id === 'draw_no_bet')) {
+  // STRICT RULE: 1x2 allows Home (1) or Away (2) ONLY — NEVER standalone draw (X).
+  if (def && def.id === 'match_result_1x2') {
     const rawSide = String(leg.side || leg.canonicalOutcome || '').trim().toUpperCase();
     const outSide = detectTeamSideInText(out, { home: leg.home, away: leg.away });
     if (rawSide === 'X' || rawSide === 'DRAW' || outSide === 'X' || /^(x|draw|tie)$/i.test(out)) {
-      return {
-        valid: false,
-        reason: def.id === 'corner_1x2' ? 'prohibited_corner_1x2_draw' : 'prohibited_draw_no_bet_draw',
-      };
+      return { valid: false, reason: 'prohibited_1x2_draw_outcome' };
+    }
+  }
+  // STRICT RULE: Win Either Half allows Yes ONLY.
+  if (def && (def.id === 'home_win_either_half' || def.id === 'away_win_either_half')) {
+    const yn = String(leg.yesNo || leg.side || '').trim().toUpperCase();
+    if (yn === 'N' || /^no$/i.test(out)) {
+      return { valid: false, reason: 'prohibited_win_either_half_no_outcome' };
+    }
+  }
+  // STRICT RULE: Team to Score 0.5 allows Over 0.5 / Yes ONLY (never Under, never >= 1.5).
+  if (def && (def.id === 'home_team_to_score_0_5' || def.id === 'away_team_to_score_0_5')) {
+    if (leg.dir && String(leg.dir).toUpperCase() !== 'O') {
+      return { valid: false, reason: 'prohibited_team_to_score_under_outcome' };
+    }
+    if (leg.line != null && Math.abs(Number(leg.line) - 0.5) > 0.001) {
+      return { valid: false, reason: 'prohibited_team_total_non_0_5_line' };
     }
   }
   if (!def) {
