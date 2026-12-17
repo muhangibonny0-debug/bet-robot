@@ -40,28 +40,35 @@ test('Upgrade 1 & 2: 200-match pool, BangBet 50-selection max only (no 10/17/25 
   assert.ok(r40.total >= 40);
 });
 
-test('Upgrade 4 & 5: Strict 4-category (6-ID) approved football pool; Double Chance, 1x2 Home/Away, Win Either Half, Team 0.5+ verified', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 6);
+test('Upgrade 4 & 5: Strict 2-market (Home Win 1 / Away Win 2 ONLY) approved football pool', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 1);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS[0], 'match_result_1x2');
   const ev = { home: 'Arsenal FC', away: 'Chelsea FC', league: 'England - Premier League', sport: 'football' };
 
-  // ALL Over/Under markets MUST be rejected
-  const disabledOU = [
+  // ALL Over/Under, Double Chance, Win Either Half, Team to Score markets MUST be rejected
+  const disabledMarkets = [
     ['Total', 'Over 1.5'],
     ['Total', 'Under 3.5'],
     ['Total goals', 'Over 2.5'],
-    ['Arsenal FC total', 'Over 1.5'],
+    ['Arsenal FC total', 'Over 0.5'],
     ['Chelsea FC total', 'Under 1.5'],
     ['1st half - total', 'Over 0.5'],
     ['1st half - total', 'Under 0.5'],
     ['2nd half - total', 'Over 0.5'],
     ['2nd half - total', 'Under 1.5'],
+    ['Double chance', '1X'],
+    ['Double chance', 'X2'],
+    ['Double chance', '12'],
+    ['Arsenal FC to win either half', 'Yes'],
+    ['Chelsea FC to win either half', 'Yes'],
+    ['Arsenal FC to score', 'Yes'],
   ];
-  for (const [title, label] of disabledOU) {
+  for (const [title, label] of disabledMarkets) {
     const res = approvedMarkets.matchApprovedMarket(title, label, ev);
-    assert.equal(res.approved, false, `Must reject disabled O/U market "${title}" / "${label}"`);
+    assert.equal(res.approved, false, `Must reject disabled market "${title}" / "${label}"`);
   }
 
-  // Restored 1x2 (Home Team to Win & Away Team to Win — NEVER Draw)
+  // ONLY 1x2 Home Team to Win (1) & Away Team to Win (2) — NEVER Draw (X)
   const hWin = approvedMarkets.matchApprovedMarket('1x2', '1', ev);
   const aWin = approvedMarkets.matchApprovedMarket('Match Result', 'Chelsea FC', ev);
   const xDraw = approvedMarkets.matchApprovedMarket('1x2', 'X', ev);
@@ -72,22 +79,6 @@ test('Upgrade 4 & 5: Strict 4-category (6-ID) approved football pool; Double Cha
   assert.equal(aWin.approvedMarketId, 'match_result_1x2');
   assert.equal(aWin.side, 'A');
   assert.equal(xDraw.approved, false);
-
-  // Double Chance (all BangBet label formats including slashes)
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', ev).canonicalOutcome, '1X');
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Home/Draw', ev).canonicalOutcome, '1X');
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Draw/Away', ev).canonicalOutcome, 'X2');
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'Arsenal FC / Chelsea FC', ev).canonicalOutcome, '12');
-
-  // Team to Win Either Half (Yes ONLY — No is rejected)
-  const wehH = approvedMarkets.matchApprovedMarket('Arsenal FC to win either half', 'Yes', ev);
-  const wehA = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'Yes', ev);
-  const wehNo = approvedMarkets.matchApprovedMarket('Chelsea FC to win either half', 'No', ev);
-  assert.equal(wehH.approved, true);
-  assert.equal(wehH.approvedMarketId, 'home_win_either_half');
-  assert.equal(wehA.approved, true);
-  assert.equal(wehA.approvedMarketId, 'away_win_either_half');
-  assert.equal(wehNo.approved, false);
 });
 
 test('Upgrade 7: Domestic cups excluded globally; domestic leagues + UEFA Champions/Europa/Conference League retained', () => {
@@ -177,8 +168,8 @@ test('Upgrade 8: Genuine MSport last-5, half-time periods.p1, and league standin
   const cands = analyze.candidates(ev, { sports: ['football'] });
   const ids = new Set(cands.map((c) => c.approvedMarketId));
   assert.ok(ids.has('match_result_1x2'), '1x2 Home Win must evaluate');
-  assert.ok(ids.has('double_chance'), 'Double Chance must evaluate');
-  assert.ok(ids.has('home_win_either_half'), 'Win Either Half must evaluate using real MSport periods.p1');
+  assert.equal(ids.has('double_chance'), false, 'Double Chance must be rejected');
+  assert.equal(ids.has('home_win_either_half'), false, 'Win Either Half must be rejected');
   assert.equal(ids.has('total_goals'), false, 'Total Over/Under must be rejected');
   assert.ok(cands[0].pickComment && cands[0].pickComment.split(/\s+/).length <= 10, `pickComment must be <= 10 words, got "${cands[0].pickComment}"`);
 

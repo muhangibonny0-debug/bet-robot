@@ -5,54 +5,35 @@ const approvedMarkets = require('../lib/approved_markets');
 const analyze = require('../lib/analyze');
 const ticket = require('../lib/ticket');
 
-test('Strict Market Reduction: ONLY the 4 approved football categories (6 IDs) are allowed', () => {
+test('Strict Market Reduction: ONLY Home Team to Win (1) and Away Team to Win (2) are allowed', () => {
   assert.deepEqual(
     [...approvedMarkets.APPROVED_MARKET_IDS].sort(),
-    [
-      'away_team_to_score_0_5',
-      'away_win_either_half',
-      'double_chance',
-      'home_team_to_score_0_5',
-      'home_win_either_half',
-      'match_result_1x2',
-    ]
+    ['match_result_1x2']
   );
 
   const ev = { home: 'Malaga', away: 'Barcelona' };
 
-  // A. Match Result: Home (1) & Away (2) approved; Draw (X) REJECTED
+  // ONLY Match Result Home (1) & Away (2) approved; Draw (X) REJECTED
   assert.equal(approvedMarkets.matchApprovedMarket('1x2', '1', ev).approvedMarketId, 'match_result_1x2');
   assert.equal(approvedMarkets.matchApprovedMarket('1x2', '2', ev).approvedMarketId, 'match_result_1x2');
   assert.equal(approvedMarkets.matchApprovedMarket('Match Result', 'Barcelona', ev).approvedMarketId, 'match_result_1x2');
   assert.equal(approvedMarkets.matchApprovedMarket('1x2', 'X', ev).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1x2', 'Draw', ev).approved, false);
 
-  // B. Double Chance: 1X, 12, X2 all approved
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', ev).approvedMarketId, 'double_chance');
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '12', ev).approvedMarketId, 'double_chance');
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', 'X2', ev).approvedMarketId, 'double_chance');
-
-  // C. Team to Win Either Half: Home Yes / Away Yes approved; No REJECTED
-  assert.equal(approvedMarkets.matchApprovedMarket('Barcelona to win either half', 'Yes', ev).approvedMarketId, 'away_win_either_half');
-  assert.equal(approvedMarkets.matchApprovedMarket('Malaga to win either half', 'Yes', ev).approvedMarketId, 'home_win_either_half');
-  assert.equal(approvedMarkets.matchApprovedMarket('Barcelona to win either half', 'No', ev).approved, false);
-
-  // D. Team to Score 0.5+: Over 0.5 and To Score Yes approved; Under 0.5 / Over 1.5 / Match Total REJECTED
-  const awayScoreOU = approvedMarkets.matchApprovedMarket('Barcelona total', 'Over 0.5', ev);
-  assert.equal(awayScoreOU.approved, true);
-  assert.equal(awayScoreOU.approvedMarketId, 'away_team_to_score_0_5');
-  assert.equal(awayScoreOU.line, 0.5);
-  assert.equal(approvedMarkets.matchApprovedMarket('Malaga total', 'Over 0.5', ev).approvedMarketId, 'home_team_to_score_0_5');
-  assert.equal(approvedMarkets.matchApprovedMarket('Barcelona to score', 'Yes', ev).approvedMarketId, 'away_team_to_score_0_5');
-  assert.equal(approvedMarkets.matchApprovedMarket('Barcelona total', 'Under 0.5', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Barcelona total', 'Over 1.5', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Over 0.5', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Over 2.5', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Over 0.5', ev).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Under 1.5', ev).approved, false);
-
-  // ALL prohibited markets deterministically REJECTED
+  // ALL other markets (including Double Chance, Win Either Half, Team to Score 0.5+, O/U, BTTS, etc.) REJECTED
   const prohibited = [
+    ['Double chance', '1X'],
+    ['Double chance', '12'],
+    ['Double chance', 'X2'],
+    ['Barcelona to win either half', 'Yes'],
+    ['Malaga to win either half', 'Yes'],
+    ['Barcelona total', 'Over 0.5'],
+    ['Malaga total', 'Over 0.5'],
+    ['Barcelona to score', 'Yes'],
+    ['Total', 'Over 0.5'],
+    ['Total', 'Over 2.5'],
+    ['1st half - total', 'Over 0.5'],
+    ['2nd half - total', 'Under 1.5'],
     ['Both teams to score(GG/NG)', 'Yes'],
     ['BTTS', 'No'],
     ['Draw no bet', 'Barcelona'],
@@ -110,7 +91,9 @@ test('Form-Based Fixture Selection: Malaga vs Barcelona qualifies; Kortrijk vs L
     ],
   };
   const barcaCands = analyze.candidates(malagaBarca, {});
-  assert.ok(barcaCands.length >= 3, 'Malaga vs Barcelona should produce qualified Barcelona-side approved markets');
+  assert.equal(barcaCands.length, 1, 'Malaga vs Barcelona should produce strictly Barcelona Away Win (match_result_1x2)');
+  assert.equal(barcaCands[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(barcaCands[0].canonicalOutcome, 'A');
   assert.equal(malagaBarca.formEvaluation.qualified, true);
   assert.equal(malagaBarca.formEvaluation.favoredSide, 'A');
   assert.ok(barcaCands.every((c) => approvedMarkets.APPROVED_MARKET_IDS.includes(c.approvedMarketId)));
@@ -226,10 +209,10 @@ test('No unauthorized 10/17/25 caps (50 max only), min odds 1.20, basketball win
       home: `H${i}`,
       away: `A${i}`,
       ts: nowMs + (i + 3) * 3600000,
-      market: 'Double chance',
-      outcome: '1X',
-      approvedMarketId: 'double_chance',
-      canonicalOutcome: '1X',
+      market: '1x2',
+      outcome: '1',
+      approvedMarketId: 'match_result_1x2',
+      canonicalOutcome: 'H',
       period: 'ft',
       odds: 1.32,
       p: 0.80,
@@ -294,10 +277,10 @@ test('Regression: Target 50 succeeds within 10 legs by deferring @1.26 picks whe
       home: `LowH${i}`,
       away: `LowA${i}`,
       ts: nowMs + (i + 3) * 3600000,
-      market: 'Double chance',
-      outcome: '1X',
-      approvedMarketId: 'double_chance',
-      canonicalOutcome: '1X',
+      market: '1x2',
+      outcome: '1',
+      approvedMarketId: 'match_result_1x2',
+      canonicalOutcome: 'H',
       period: 'ft',
       odds: 1.27,
       p: 0.84,
