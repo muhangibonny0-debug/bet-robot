@@ -39,9 +39,101 @@ function hasExactPhrase(normalizedBody, normalizedPhrase) {
 
 const SLIP_PREFIX_FILL = new Set([
   'fc', 'afc', 'cf', 'sc', 'fk', 'sk', 'bk', 'nk', 'hnk', 'pfc', 'rsc', 'tsg',
-  'rc', 'cs', 'vv', 'sv', 'cd', 'ud', 'sd', 'ca', 'ac', 'as', 'ss', 'us', 'cp',
-  'if', 'srl', 'ofi', 'azs', 'zkk', 'club', 'the', 'de',
+  'rc', 'rcd', 'cs', 'vv', 'sv', 'cd', 'ud', 'sd', 'ca', 'ac', 'as', 'ss', 'ssc',
+  'us', 'cp', 'if', 'srl', 'ofi', 'azs', 'zkk', 'vfb', 'vfl', 'fsv', 'rb', 'club',
+  'the', 'de',
 ]);
+
+const SLIP_TEAM_ALIAS = {
+  man: 'manchester',
+  utd: 'united',
+  spurs: 'tottenham',
+  wolves: 'wolverhampton',
+  nottm: 'nottingham',
+  psg: 'paris',
+  gladbach: 'monchengladbach',
+  ath: 'athletic',
+  atl: 'atletico',
+  munchen: 'munich',
+  muenchen: 'munich',
+  milano: 'milan',
+  internazionale: 'inter',
+  koln: 'cologne',
+  koeln: 'cologne',
+  kobenhavn: 'copenhagen',
+  moskva: 'moscow',
+  praha: 'prague',
+  wien: 'vienna',
+  lisboa: 'lisbon',
+  sevilla: 'seville',
+};
+
+const SLIP_GENERIC_TEAM_WORDS = new Set([
+  'united', 'city', 'town', 'rovers', 'wanderers', 'albion', 'hotspur', 'county',
+  'athletic', 'atletico', 'sporting', 'real', 'royal', 'olympic', 'olympique',
+  'dynamo', 'dinamo', 'spartak', 'lokomotiv', 'cska', 'racing', 'union', 'club',
+  'st', 'saint', 'san', 'santa', 'al', 'el', 'la', 'le', 'los', 'las',
+  'de', 'da', 'do', 'di', 'van', 'der', 'den', 'new', 'north', 'south', 'east', 'west',
+  'central', 'national', 'youth', 'women', 'reserves', 'ii', 'u19', 'u21', 'u23',
+]);
+
+// City-only tokens that alone refer to a specific club and must not ambiguously match
+// a rival club carrying a distinguishing prefix/suffix (e.g. "AC Milan" vs "Inter Milano").
+const SLIP_AMBIGUOUS_DERBY_CITY = new Set(['milan', 'madrid', 'manchester', 'sheffield', 'bristol']);
+
+function slipTeamTokens(name) {
+  const raw = normalizeSlipText(name)
+    .split(' ')
+    .filter((w) => w && !SLIP_PREFIX_FILL.has(w))
+    .map((w) => SLIP_TEAM_ALIAS[w] || w);
+  const nonNumeric = raw.filter((w) => !/^\d{2,4}$/.test(w));
+  return nonNumeric.length ? nonNumeric : raw;
+}
+
+function slipTokenMatch(a, b) {
+  if (a === b) return true;
+  if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
+  return false;
+}
+
+function slipTeamMatchesLeg(slipTeamRaw, legTeamRaw) {
+  const aFull = normalizeSlipText(slipTeamRaw);
+  const bFull = normalizeSlipText(legTeamRaw);
+  if (!aFull || !bFull) return false;
+  if (aFull === bFull) return true;
+  const aToks = slipTeamTokens(slipTeamRaw);
+  const bToks = slipTeamTokens(legTeamRaw);
+  if (!aToks.length || !bToks.length) return false;
+  if (aToks.join(' ') === bToks.join(' ')) return true;
+  const [shorter, longer] = aToks.length <= bToks.length ? [aToks, bToks] : [bToks, aToks];
+  // Every token in the shortened BangBet betslip name must match a token in the full name
+  const used = new Set();
+  for (const w of shorter) {
+    const idx = longer.findIndex((v, i) => !used.has(i) && slipTokenMatch(w, v));
+    if (idx < 0) return false;
+    used.add(idx);
+  }
+  // Reject ambiguous single-city matches against a multi-word rival (e.g. "Milan" vs "Inter Milano")
+  if (shorter.length === 1 && longer.length > 1 && SLIP_AMBIGUOUS_DERBY_CITY.has(shorter[0])) {
+    return false;
+  }
+  // Require at least one distinctive non-generic token (>= 4 chars) in the matched core
+  return shorter.some((w) => w.length >= 4 && !SLIP_GENERIC_TEAM_WORDS.has(w));
+}
+
+function extractSlipFixturePairs(rawText) {
+  const pairs = [];
+  for (const line of String(rawText || '').split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const m = clean.match(/^(.+?)\s+(?:vs\.?|v\.?)\s+(.+)$/i);
+    if (!m) continue;
+    const home = m[1].trim();
+    const away = m[2].trim();
+    if (home && away) pairs.push({ home, away });
+  }
+  return pairs;
+}
 
 function teamMatchesSlip(normalizedBody, teamName) {
   const full = normalizeSlipText(teamName);
@@ -52,6 +144,8 @@ function teamMatchesSlip(normalizedBody, teamName) {
   if (core && core !== full && core.length >= 3 && hasExactPhrase(normalizedBody, core)) return true;
   const stripped = full.split(' ').filter((w) => w && !SLIP_PREFIX_FILL.has(w)).join(' ');
   if (stripped && stripped !== full && stripped.length >= 3 && hasExactPhrase(normalizedBody, stripped)) return true;
+  const aliased = slipTeamTokens(teamName).join(' ');
+  if (aliased && aliased !== full && aliased.length >= 3 && hasExactPhrase(normalizedBody, aliased)) return true;
   return false;
 }
 
@@ -134,6 +228,7 @@ function lineMatchesSlip(normalizedBody, leg) {
 // and team-specific identity where applicable, reporting exact mismatch reasons.
 function verifySlipText(text, legs) {
   const body = normalizeSlipText(text);
+  const fixturePairs = extractSlipFixturePairs(text);
   const verified = [];
   const missing = [];
   const mismatches = [];
@@ -145,9 +240,12 @@ function verifySlipText(text, legs) {
     if (isFootball && (leg.hcp != null || leg.handicap != null || approvedMarkets.isProhibitedHandicapText(leg.market, leg.outcome) || slipHasProhibitedFootballHandicap)) {
       reasons.push('prohibited_handicap_market');
     }
-    const okHome = teamMatchesSlip(body, leg.home);
+    const matchedPair = fixturePairs.find(
+      (p) => slipTeamMatchesLeg(p.home, leg.home) && slipTeamMatchesLeg(p.away, leg.away)
+    ) || null;
+    const okHome = matchedPair ? true : teamMatchesSlip(body, leg.home);
     if (!okHome) reasons.push('home_team_missing');
-    const okAway = teamMatchesSlip(body, leg.away);
+    const okAway = matchedPair ? true : teamMatchesSlip(body, leg.away);
     if (!okAway) reasons.push('away_team_missing');
     const okOutcome = outcomeMatchesSlip(body, leg);
     if (!okOutcome) reasons.push('outcome_mismatch');
@@ -155,8 +253,13 @@ function verifySlipText(text, legs) {
     if (!okLine) reasons.push(`line_mismatch (${leg.line})`);
     const okPeriod = periodMatchesSlip(body, leg);
     if (!okPeriod) reasons.push(`period_mismatch (${leg.period})`);
-    if (leg.selectedTeam && !teamMatchesSlip(body, leg.selectedTeam)) {
-      reasons.push(`selected_team_mismatch (${leg.selectedTeam})`);
+    if (leg.selectedTeam) {
+      const okSelected = teamMatchesSlip(body, leg.selectedTeam)
+        || !!(matchedPair && (
+          slipTeamMatchesLeg(matchedPair.home, leg.selectedTeam)
+          || slipTeamMatchesLeg(matchedPair.away, leg.selectedTeam)
+        ));
+      if (!okSelected) reasons.push(`selected_team_mismatch (${leg.selectedTeam})`);
     }
     if (reasons.length === 0) {
       verified.push(leg);
@@ -901,6 +1004,7 @@ async function share(site, page, legs) {
       slipCount: currentSlipCount,
       expectedCount: legs.length,
       unexpectedSelectionsDetected: unexpectedCount,
+      mismatches: verified.mismatches,
     };
     const names = verified.missing.map((l) => `${l.home} v ${l.away}`).join(', ');
     return {

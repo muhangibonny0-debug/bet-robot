@@ -1509,6 +1509,61 @@ test('book.js verifySlipText matches European club prefix shortenings (HNK/PFC/R
   assert.equal(bad.ok, false);
 });
 
+test('book.js verifySlipText matches BangBet shortened fixture names (Lecce vs Inter, Bayern Munich vs Bremen) and rejects wrong/derby teams', () => {
+  const real10LegSlip = [
+    'Betslip 10',
+    'Home', '1.20', 'Qadsia SC vs Al Sahel', '1X2',
+    'Away', '1.30', 'Lecce vs Inter', '1X2',
+    'Home', '1.23', 'Glenavon FC vs Ballinamallard United', '1X2',
+    'Home', '1.33', 'Kuwait SC vs Kazma SC', '1X2',
+    'Home', '1.33', 'Bayern Munich vs Bremen', '1X2',
+    'Away', '1.78', 'Arsenal FC vs Manchester City FC', '1X2',
+    'Home', '1.36', 'Esteghlal FC Tehran vs Fajr Sepasi FC', '1X2',
+    'Home', '1.65', 'FC Viktoria Cologne vs SV Waldhof Mannheim 07', '1X2',
+    'Away', '1.68', 'De Graafschap vs Heracles Almelo', '1X2',
+    'Away', '1.37', 'Kasimpasa Istanbul vs Fenerbahce Istanbul', '1X2',
+  ].join('\n');
+
+  const legs = [
+    { home: 'Qadsia SC', away: 'Al Sahel', market: '1X2', outcome: '1', selectedTeam: 'Qadsia SC', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'US Lecce', away: 'Inter Milano', market: '1X2', outcome: '2', selectedTeam: 'Inter Milano', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Glenavon FC', away: 'Ballinamallard United', market: '1X2', outcome: '1', selectedTeam: 'Glenavon FC', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Kuwait SC', away: 'Kazma SC', market: '1X2', outcome: '1', selectedTeam: 'Kuwait SC', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Bayern Munich', away: 'Werder Bremen', market: '1X2', outcome: '1', selectedTeam: 'Bayern Munich', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Arsenal FC', away: 'Manchester City FC', market: '1X2', outcome: '2', selectedTeam: 'Manchester City FC', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Esteghlal FC Tehran', away: 'Fajr Sepasi FC', market: '1X2', outcome: '1', selectedTeam: 'Esteghlal FC Tehran', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'FC Viktoria Cologne', away: 'SV Waldhof Mannheim 07', market: '1X2', outcome: '1', selectedTeam: 'FC Viktoria Cologne', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'De Graafschap', away: 'Heracles Almelo', market: '1X2', outcome: '2', selectedTeam: 'Heracles Almelo', approvedMarketId: 'match_result_1x2', sport: 'football' },
+    { home: 'Kasimpasa Istanbul', away: 'Fenerbahce Istanbul', market: '1X2', outcome: '2', selectedTeam: 'Fenerbahce Istanbul', approvedMarketId: 'match_result_1x2', sport: 'football' },
+  ];
+
+  const verified = verifySlipText(real10LegSlip, legs);
+  assert.equal(verified.ok, true, `Expected all 10 legs to verify, mismatches=${JSON.stringify(verified.mismatches)}`);
+  assert.equal(verified.verified.length, 10);
+  assert.equal(verified.missing.length, 0);
+
+  // Derby disambiguation: AC Milan / Milan must NOT match Inter Milano
+  const milanDerbySlip = 'Betslip 1\nAway\n1.45\nLecce vs AC Milan\n1X2';
+  const badDerby = verifySlipText(milanDerbySlip, [
+    { home: 'US Lecce', away: 'Inter Milano', market: '1X2', outcome: '2', selectedTeam: 'Inter Milano', approvedMarketId: 'match_result_1x2', sport: 'football' },
+  ]);
+  assert.equal(badDerby.ok, false);
+
+  // Manchester derby disambiguation: Man City must NOT match Manchester United
+  const manchesterSlip = 'Betslip 1\nAway\n1.80\nArsenal vs Man City\n1X2';
+  const badMan = verifySlipText(manchesterSlip, [
+    { home: 'Arsenal FC', away: 'Manchester United', market: '1X2', outcome: '2', selectedTeam: 'Manchester United', approvedMarketId: 'match_result_1x2', sport: 'football' },
+  ]);
+  assert.equal(badMan.ok, false);
+
+  // Wrong opponent must NOT match
+  const wrongOppSlip = 'Betslip 1\nHome\n1.40\nBayern Munich vs Dortmund\n1X2';
+  const badOpp = verifySlipText(wrongOppSlip, [
+    { home: 'Bayern Munich', away: 'Werder Bremen', market: '1X2', outcome: '1', selectedTeam: 'Bayern Munich', approvedMarketId: 'match_result_1x2', sport: 'football' },
+  ]);
+  assert.equal(badOpp.ok, false);
+});
+
 test('eventsFromNet skips listAiMatch/listTags banners and registry separates raw, uniqueUrls, and duplicates', () => {
   const { eventsFromNet, createFixtureRegistry, mergeDiscoveredFixture } = require('../lib/site');
   const net = [
