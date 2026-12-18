@@ -28,18 +28,16 @@ PERMANENT FOOTBALL STATISTICAL KNOWLEDGE GUIDE (BANGBET / SPORTRADAR)
 - Team Statistics Comparison (both teams):
   * Matches played (sample size), Win %, Total goals scored, Avg goals scored, Avg goals conceded, BTTS %, Over 1.5 %, Over 2.5 %, First-Half Over 0.5 %, First-Half Over 1.5 %, Yellow cards, Total cards (incl. red), Corners avg.
 - First-Half vs Second-Half Indicators:
-  * Use genuine 1H and 2H scoring rates and HT WIN % ONLY for {Home}/{Away} to win either half (Yes).
-  * STRICT PROHIBITION: ALL Over/Under markets (full-match Over/Under, 1H/2H Over/Under, Team Totals other than 0.5+), BTTS (GG/NG), Draw No Bet, 1x2 (1up), Win to Nil, Score Both Halves, ALL corner markets, ALL card markets, ALL Handicap / Asian Handicap markets, and standalone Draw (X) are COMPLETELY FORBIDDEN.
+  * Half-time scoring rates and HT WIN % are supporting dominance indicators for full-time Home Win (1) or Away Win (2).
+  * STRICT PROHIBITION: ALL Over/Under markets (full-match Over/Under, 1H/2H Over/Under, Team Totals), Double Chance (1X/12/X2), Win Either Half, BTTS (GG/NG), Draw No Bet, 1x2 (1up), Win to Nil, Score Both Halves, ALL corner markets, ALL card markets, ALL Handicap / Asian Handicap markets, and standalone Draw (X) are COMPLETELY FORBIDDEN.
 
-2. STRICT 4-CATEGORY APPROVED FOOTBALL MARKET POOL & FORM-BASED SELECTION
+2. STRICT HOME WIN (1) / AWAY WIN (2) APPROVED FOOTBALL MARKET POOL & FORM-BASED SELECTION
 - Missing values are MISSING, never zero. Never invent or guess missing statistics.
 - Small sample sizes (< 5 matches) reduce confidence; state sample limitations explicitly.
 - DOMESTIC CUPS EXCLUDED: Domestic knockout cup competitions (FA Cup, EFL/Carabao Cup, Belgian Cup / Beker van België, Copa del Rey, Coppa Italia, DFB-Pokal, Coupe de France, etc.) are strictly excluded. Eligible domestic leagues and UEFA Champions League / Europa League / Conference League remain allowed.
-- STRICT APPROVED FOOTBALL MARKET POOL (ONLY THESE 4 CATEGORIES ARE ALLOWED):
-  A. Match Result (1x2): Home team to win (1) or Away team to win (2) ONLY — NEVER standalone draw (X).
-  B. Double Chance: 1X (Home or Draw), 12 (Either team wins), X2 (Away or Draw).
-  C. Team to Win Either Half: {Home} to win either half (Yes) or {Away} to win either half (Yes).
-  D. Team to Score at Least One Goal: {Home} to score 0.5+ goals (Over 0.5 / Yes) or {Away} to score 0.5+ goals (Over 0.5 / Yes).
+- STRICT APPROVED FOOTBALL MARKET POOL (ONLY THIS MARKET IS ALLOWED):
+  * Match Result (1x2): Home team to win (1) or Away team to win (2) ONLY — NEVER standalone draw (X), NEVER Double Chance, NEVER Win Either Half, NEVER Team Totals or Over/Under.
+  * Minimum individual selection odds: 1.20. No arbitrary maximum odds cap is imposed when genuine multi-indicator statistical evidence supports the pick.
 - STRICT FORM-BASED FIXTURE EVALUATION:
   * Evaluate every fixture individually using last-5 form, league position & points, home/away splits, H2H record, and competition reliability BEFORE considering any market.
   * Prioritize fixtures where one team has a clear statistical advantage (strong recent form + better standing + supporting scoring/H2H evidence).

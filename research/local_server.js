@@ -241,8 +241,8 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = JSON.parse((await readBody(req)) || '{}');
       const target = Number(body.target);
-      if (!Number.isFinite(target) || target <= 1.0 || target > 10000) {
-        return json(res, 400, { ok: false, error: 'Invalid target odds (must be > 1.0 and <= 10000).' });
+      if (!Number.isFinite(target) || target <= 1.0) {
+        return json(res, 400, { ok: false, error: 'Invalid target odds (must be > 1.0).' });
       }
       const cur = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
       const locked = cur.targetLocked === true || (cur.progress && cur.progress.targetLocked === true) ||
@@ -292,10 +292,11 @@ const server = http.createServer(async (req, res) => {
     const nowMs = Date.now();
     const active = [];
     try {
-      const files = fs.existsSync(POOL_DIR) ? fs.readdirSync(POOL_DIR).filter((f) => f.endsWith('.json') && f.startsWith('pool_')) : [];
+      const poolDir = POOL_STORE.dirPath;
+      const files = fs.existsSync(poolDir) ? fs.readdirSync(poolDir).filter((f) => f.endsWith('.json') && f.startsWith('pool_')) : [];
       for (const f of files) {
         try {
-          const pool = JSON.parse(fs.readFileSync(path.join(POOL_DIR, f), 'utf8'));
+          const pool = JSON.parse(fs.readFileSync(path.join(poolDir, f), 'utf8'));
           if (!pool || !pool.poolId || poolLedger.isPoolExpired(pool, nowMs)) continue;
           const slice = poolLedger.getAvailablePoolSlice(pool, nowMs);
           const ident = pool.identity || {};

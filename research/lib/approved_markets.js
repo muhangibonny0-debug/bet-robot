@@ -820,7 +820,7 @@ function validateSelectionAgainstLiveMarkets(selection, liveMarkets, ev = {}) {
     return { valid: false, reason: 'market_suspended_on_bangbet' };
   }
   const odds = Number(live.odds);
-  if (!Number.isFinite(odds) || odds <= 1.0 || odds >= 1000) {
+  if (!Number.isFinite(odds) || odds <= 1.0) {
     return { valid: false, reason: 'invalid_live_odds' };
   }
   return {
@@ -858,12 +858,15 @@ function validateFootballLegStrict(leg) {
   if (mid && !def) {
     return { valid: false, reason: 'unapproved_football_market_id' };
   }
-  // STRICT RULE: 1x2 allows Home (1) or Away (2) ONLY — NEVER standalone draw (X).
+  // STRICT RULE: 1x2 allows Home (1) or Away (2) ONLY — NEVER standalone draw (X) or unrelated team identity.
   if (def && def.id === 'match_result_1x2') {
     const rawSide = String(leg.side || leg.canonicalOutcome || '').trim().toUpperCase();
     const outSide = detectTeamSideInText(out, { home: leg.home, away: leg.away });
     if (rawSide === 'X' || rawSide === 'DRAW' || outSide === 'X' || /^(x|draw|tie)$/i.test(out)) {
       return { valid: false, reason: 'prohibited_1x2_draw_outcome' };
+    }
+    if (out && outSide !== 'H' && outSide !== 'A' && rawSide !== 'H' && rawSide !== 'A') {
+      return { valid: false, reason: 'invalid_1x2_outcome_team_identity' };
     }
   }
   // STRICT RULE: Win Either Half allows Yes ONLY.

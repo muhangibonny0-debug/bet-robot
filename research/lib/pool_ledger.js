@@ -758,6 +758,7 @@ async function selectSequentialTicketFromPool(pool, {
   const selectedLegs = [];
   const usedFixtureKeys = new Set();
   const skipped = [];
+  const deferredIndices = [];
   const oddsRefreshed = [];
   let runningOdds = 1;
   let stopReason = 'candidates_exhausted';
@@ -841,7 +842,7 @@ async function selectSequentialTicketFromPool(pool, {
     if (target > 0 && Array.isArray(entry.bestCandidates) && entry.bestCandidates.length > 1) {
       const paceFloor = Math.max(1.20, Math.min(neededPerLeg, 2.40));
       const paceMatches = entry.bestCandidates
-        .filter((bc) => bc && Number(bc.odds) >= paceFloor && Number(bc.odds) <= 4.0)
+        .filter((bc) => bc && Number.isFinite(Number(bc.odds)) && Number(bc.odds) >= paceFloor)
         .sort((a, b) => (Number(b.p) || 0) - (Number(a.p) || 0));
       if (paceMatches.length) {
         activeCand = paceMatches[0];
@@ -858,7 +859,7 @@ async function selectSequentialTicketFromPool(pool, {
       }
     }
 
-    // 4. Enforce minimum individual selection odds (1.20) & dynamic pace check
+    // 4. Enforce minimum individual selection odds (1.20) & dynamic pace check (with full-pool second pass if needed)
     let currentOdds = Number(entry.odds);
     if (!Number.isFinite(currentOdds) || currentOdds < 1.20) {
       skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'below_min_odds_1_20' });
@@ -867,15 +868,20 @@ async function selectSequentialTicketFromPool(pool, {
     const dynamicFloor = Math.max(1.20, Math.min(neededPerLeg, 2.35));
     if (target > 0 && currentOdds < dynamicFloor && neededPerLeg >= 1.32) {
       let strongerRemaining = 0;
-      for (let j = idx + 1; j < pool.fixtures.length; j++) {
+      const posInOrder = orderedIndices.indexOf(idx);
+      for (let oi = posInOrder + 1; oi < orderedIndices.length; oi++) {
+        const j = orderedIndices[oi];
         const fut = pool.fixtures[j];
         if (!fut || fut.assigned || fut.consumed || fut.stale || !fut.eligible) continue;
+        const futKeys = [fut.fixtureKey, ...(fut.altKeys || [])].filter(Boolean);
+        if (futKeys.some((k) => poolUsedKeys.has(k) || extraExcluded.has(k) || usedFixtureKeys.has(k))) continue;
         const futBest = Array.isArray(fut.bestCandidates)
-          ? Math.max(...fut.bestCandidates.filter((bc) => bc && Number(bc.odds) <= 4.0).map((bc) => Number(bc.odds) || 0), Number(fut.odds) || 0)
+          ? Math.max(...fut.bestCandidates.filter((bc) => bc && Number.isFinite(Number(bc.odds))).map((bc) => Number(bc.odds) || 0), Number(fut.odds) || 0)
           : (Number(fut.odds) || 0);
         if (futBest >= dynamicFloor) strongerRemaining++;
       }
       if (strongerRemaining >= remainingSlots) {
+        deferredIndices.push(idx);
         skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'low_pace_deferred_for_stronger_pool_candidates' });
         continue;
       }
@@ -890,7 +896,7 @@ async function selectSequentialTicketFromPool(pool, {
         skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: entry.exclusionReason });
         continue;
       }
-      if (check.odds != null && Number.isFinite(Number(check.odds)) && Number(check.odds) > 1.0 && Number(check.odds) < 1000) {
+      if (check.odds != null && Number.isFinite(Number(check.odds)) && Number(check.odds) > 1.0) {
         const refreshed = Number(check.odds);
         if (Math.abs(refreshed - currentOdds) > 0.001) {
           oddsRefreshed.push({
@@ -909,12 +915,16 @@ async function selectSequentialTicketFromPool(pool, {
       }
     }
 
-    if (!Number.isFinite(currentOdds) || currentOdds <= 1.0 || currentOdds >= 1000) {
-      entry.status = CANDIDATE_STATUS.UNAVAILABLE;
-      entry.stale = true;
-      entry.eligible = false;
-      entry.exclusionReason = 'invalid_odds';
-      skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'invalid_odds' });
+    if (!Number.isFinite(currentOdds) || currentOdds < 1.20) {
+      if (!Number.isFinite(currentOdds) || currentOdds <= 1.0) {
+        entry.status = CANDIDATE_STATUS.UNAVAILABLE;
+        entry.stale = true;
+        entry.eligible = false;
+        entry.exclusionReason = 'invalid_odds';
+        skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'invalid_odds' });
+      } else {
+        skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: 'below_min_odds_1_20' });
+      }
       continue;
     }
 
@@ -934,6 +944,73 @@ async function selectSequentialTicketFromPool(pool, {
     if (selectedLegs.length >= capLegs) {
       stopReason = 'limit_50_reached';
       break;
+    }
+  }
+
+  // Second pass over any qualified pool entries that were temporarily deferred for pace:
+  // ensures the ENTIRE qualified pool is evaluated before concluding target odds cannot be reached.
+  if (target > 0 && runningOdds < target && selectedLegs.length < capLegs && deferredIndices.length > 0) {
+    for (const idx of deferredIndices) {
+      if (runningOdds >= target) {
+        stopReason = 'target_reached';
+        break;
+      }
+      if (selectedLegs.length >= capLegs) {
+        stopReason = 'limit_50_reached';
+        break;
+      }
+      const entry = pool.fixtures[idx];
+      if (!entry) continue;
+      const fKeys = [entry.fixtureKey, ...(entry.altKeys || [])].filter(Boolean);
+      if (fKeys.some((k) => usedFixtureKeys.has(k) || poolUsedKeys.has(k) || extraExcluded.has(k))) continue;
+      let currentOdds = Number(entry.odds);
+      if (!Number.isFinite(currentOdds) || currentOdds < 1.20) continue;
+
+      if (typeof verifyCandidateLive === 'function') {
+        const check = await verifyCandidateLive(entry, idx);
+        if (!check || !check.ok || check.available === false) {
+          entry.status = CANDIDATE_STATUS.UNAVAILABLE;
+          entry.stale = true;
+          entry.eligible = false;
+          entry.exclusionReason = (check && check.reason) || 'market_unavailable_on_bangbet';
+          skipped.push({ fixtureKey: entry.fixtureKey, poolIndex: idx, reason: entry.exclusionReason });
+          continue;
+        }
+        if (check.odds != null && Number.isFinite(Number(check.odds)) && Number(check.odds) > 1.0) {
+          const refreshed = Number(check.odds);
+          if (Math.abs(refreshed - currentOdds) > 0.001) {
+            oddsRefreshed.push({
+              fixtureKey: entry.fixtureKey,
+              poolIndex: idx,
+              previousOdds: currentOdds,
+              refreshedOdds: refreshed,
+            });
+          }
+          currentOdds = refreshed;
+          entry.odds = refreshed;
+          if (Array.isArray(entry.bestCandidates) && entry.bestCandidates[0]) {
+            entry.bestCandidates[0].odds = refreshed;
+          }
+          entry.marketVerifiedAt = nowMs;
+        }
+      }
+      if (!Number.isFinite(currentOdds) || currentOdds < 1.20) continue;
+
+      for (const k of fKeys) usedFixtureKeys.add(k);
+      selectedEntries.push({ entry, poolIndex: idx });
+      const leg = poolEntryToLeg(entry);
+      leg.odds = currentOdds;
+      leg.poolIndex = idx;
+      selectedLegs.push(leg);
+      runningOdds *= currentOdds;
+      if (runningOdds >= target) {
+        stopReason = 'target_reached';
+        break;
+      }
+      if (selectedLegs.length >= capLegs) {
+        stopReason = 'limit_50_reached';
+        break;
+      }
     }
   }
 

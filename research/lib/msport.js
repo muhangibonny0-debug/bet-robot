@@ -489,6 +489,18 @@ function parseOrdinaryH2HData({ matchInfo, liveTable, homeLastX, awayLastX, vers
     ...(goals ? { goals } : {}),
     ...(halfStats ? { halfStats } : {}),
     overallH2H: h2h ? h2h.overall : null,
+    historicalH2H: h2h || null,
+    h2h: h2h && h2h.overall
+      ? {
+          n: h2h.overall.totalMeetings,
+          H: h2h.overall.homeWins,
+          X: h2h.overall.draws,
+          A: h2h.overall.awayWins,
+        }
+      : null,
+    h2hStatus: h2h && h2h.overall && h2h.overall.totalMeetings > 0
+      ? 'verified'
+      : (homeUid && awayUid && versusRecent ? 'no_prior_meetings' : 'unavailable'),
     highestWin: h2h ? h2h.highestWin : null,
     lastFiveH2HMeetings: h2h ? h2h.lastFiveMeetings : [],
     // Compatibility fields for existing BetRobot analysis / stats_packet / reporting

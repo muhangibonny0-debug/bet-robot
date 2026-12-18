@@ -22,7 +22,7 @@ function bandFor(target) {
     return {
       min: target,
       preferredMax: Math.round((target + Math.min(2.9, target * 0.05)) * 100) / 100,
-      hardMax: Math.round((target + Math.min(5, target * (5 / 60), 65 - target)) * 100) / 100,
+      hardMax: Math.round((target + Math.min(5, target * (5 / 60))) * 100) / 100,
     };
   }
   return {
@@ -148,21 +148,16 @@ function selectionUtilityScore(c, target = 0) {
   const p = Math.max(0.05, Math.min(0.98, Number(c.p) || 0.5));
   const o = Math.max(1.03, Number(c.odds) || 1.05);
   const conf = Number.isFinite(Number(c.confidenceScore)) ? Number(c.confidenceScore) : 0.7;
-  // Prioritize statistical reliability & market safety FIRST over chasing high odds
+  // Prioritize statistical reliability & market evidence quality (no artificial high-odds penalty)
   const confFactor = 0.65 + 0.35 * conf;
   const reliabilityScore = p * confFactor;
-  // Penalize high-variance longshots (> 2.50) unless backed by very strong statistical probability
-  const riskyOddsPenalty = (o > 2.50 && p < 0.78) ? (o - 2.50) * 0.12 : 0;
-  if (!(target > 1.5)) return Math.max(0, 0.55 * base + 0.45 * reliabilityScore - riskyOddsPenalty);
+  if (!(target > 1.5)) return Math.max(0, 0.55 * base + 0.45 * reliabilityScore);
 
-  // Penalize degenerate ultra-low filler odds (< 1.12) when building multi-leg targets >= 3.0
-  // so safe, strongly supported 1.25-2.00 picks are preferred over @1.05-@1.08 filler piles,
-  // while risky high-odds picks (> 2.50) remain heavily penalized above.
   const fillerPenalty = (target >= 3.0 && o < 1.12) ? (1.12 - o) * 2.5 : 0;
-  return Math.max(0, 0.55 * base + 0.45 * reliabilityScore - riskyOddsPenalty - fillerPenalty);
+  return Math.max(0, 0.55 * base + 0.45 * reliabilityScore - fillerPenalty);
 }
 
-// Retain the strongest N qualifying candidates (Part 5: 100 strongest candidates on long ranges)
+// Retain the strongest N qualifying candidates (up to 200 strongest candidates)
 // strictly ranked by statistical evidence quality (modelProbability, confidenceScore, score).
 // Preserves at least the strongest pick per distinct fixture first so candidate diversity is maintained.
 function selectStrongestCandidatePool(cands, maxRetained = 200) {
@@ -171,7 +166,7 @@ function selectStrongestCandidatePool(cands, maxRetained = 200) {
     c && c.evKey &&
     Number.isFinite(c.p) && Number.isFinite(c.odds) &&
     c.p >= (CFG.minProb[c.sport] || 0.5) &&
-    c.odds >= CFG.minOdds && c.odds < CFG.maxOdds &&
+    c.odds >= CFG.minOdds && c.odds <= CFG.maxOdds &&
     !(c.odds >= 5.0 && c.highOddsVerification && c.highOddsVerification.verified === false)
   ));
 
@@ -237,18 +232,19 @@ function build(cands, req = {}, opts = {}) {
   for (const c of cands || []) {
     if (!c || !c.evKey) continue;
     if (!Number.isFinite(c.p) || !Number.isFinite(c.odds)) continue;
-    if (c.p < (CFG.minProb[c.sport] || 0.5) || c.odds < CFG.minOdds || c.odds >= CFG.maxOdds) continue;
+    if (c.p < (CFG.minProb[c.sport] || 0.5) || c.odds < CFG.minOdds || c.odds > CFG.maxOdds) continue;
     // Hard safety & quality market gates for football:
-    // - Reject tiny filler odds (< 1.20) and unsafe high odds (> 4.0)
-    // - Never allow disabled Over/Under markets
+    // - Enforce minimum individual selection odds (1.20), with NO arbitrary maximum odds cap
+    // - Never allow disabled Over/Under markets or Draw outcomes
     if (String(c.sport || 'football').toLowerCase() === 'football') {
       if (c.odds < (CFG.minFootballOdds || 1.20)) continue;
-      if (c.odds > (CFG.maxSafeFootballOdds || 4.0)) continue;
       const mid = String(c.approvedMarketId || '').toLowerCase();
       if (['total_goals', 'home_team_total', 'away_team_total', 'first_half_total', 'second_half_total'].includes(mid)) continue;
+      const sideUp = String(c.canonicalOutcome || c.side || '').trim().toUpperCase();
+      if (sideUp === 'X' || sideUp === 'DRAW') continue;
     }
-    // Reject any high-odds candidate (>= 3.00) that failed independent second verification
-    if (c.odds >= 3.0 && c.highOddsVerification && c.highOddsVerification.verified === false) continue;
+    // Reject any high-odds candidate (>= 5.00) that explicitly failed independent second verification
+    if (c.odds >= 5.0 && c.highOddsVerification && c.highOddsVerification.verified === false) continue;
 
     // Distinct-ticket pool rotation: strictly exclude ANY fixture already assigned to a finalized
     // ticket (or actively reserved) in the current research pool.
@@ -436,22 +432,20 @@ function build(cands, req = {}, opts = {}) {
             if (smallerStrong.length && legs.length + 1 < maxLegs) {
               chosen = smallerStrong[0];
             } else {
-              // Find the absolute smallest-overshoot strong candidate
+              // Find the absolute smallest-overshoot strong candidate (no maximum combined odds ceiling)
               const minOvershoot = strongTargetReachers.sort((a, b) => (runningOdds * a.cand.odds) - (runningOdds * b.cand.odds))[0];
               if (minOvershoot && runningOdds * minOvershoot.cand.odds <= band.hardMax) {
                 chosen = minOvershoot;
               } else {
-                // Skip overly large single jump and check if any remaining qualifying fixture fits below hardMax
-                const anyFit = availFixtures.find((it) => runningOdds * it.cand.odds <= band.hardMax);
+                // Check if any remaining qualifying fixture lets us step closer before jumping above target
+                const anyFit = availFixtures.find((it) => runningOdds * it.cand.odds < target && legs.length + 1 < maxLegs);
                 if (anyFit) {
                   chosen = anyFit;
-                } else if (minOvershoot && requestedCount <= 0) {
-                  // Discrete odds product cannot land below hardMax without stopping short of target;
-                  // accept the minimal-overshoot strong candidate so target is genuinely reached with lowest overshoot.
+                } else if (minOvershoot) {
+                  // Accept the minimal-overshoot strong candidate so target is genuinely reached with no max combined-odds cap.
                   chosen = minOvershoot;
                 } else {
-                  stopReason = 'candidates_exhausted';
-                  break;
+                  chosen = top;
                 }
               }
             }

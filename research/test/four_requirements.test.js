@@ -42,10 +42,10 @@ test('Req 1: Maximum Match Pool increased to 200 and processes all eligible matc
         home: ev.home,
         away: ev.away,
         ts: ev.ts,
-        market: 'Double chance',
-        outcome: '1X',
-        approvedMarketId: 'double_chance',
-        canonicalOutcome: '1X',
+        market: '1X2',
+        outcome: '1',
+        approvedMarketId: 'match_result_1x2',
+        canonicalOutcome: 'H',
         period: 'ft',
         odds: 1.35,
         p: 0.78,
@@ -246,11 +246,13 @@ test('Req 4: Accurate ticket-building progress (1%-99% while building, genuine E
   assert.equal(pDone.estimatedRemainingSec, 0);
 });
 
-test('Req 6: Strict 6-market football allowlist completely rejects ALL unapproved Over/Under variations (FT, 1H, 2H, Team Totals != 0.5+)', () => {
+test('Req 6: Strict 1-market football allowlist (Home Win 1 / Away Win 2 ONLY) completely rejects ALL Over/Under, Double Chance, and unapproved markets', () => {
   const approvedMarkets = require('../lib/approved_markets');
   const analyze = require('../lib/analyze');
 
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 6);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 1);
+  assert.equal(approvedMarkets.isApprovedMarketId('match_result_1x2'), true);
+  assert.equal(approvedMarkets.isApprovedMarketId('double_chance'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('first_half_total'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('second_half_total'), false);
   assert.equal(approvedMarkets.isApprovedMarketId('total_goals'), false);
@@ -273,15 +275,17 @@ test('Req 6: Strict 6-market football allowlist completely rejects ALL unapprove
     ['Total', 'Over 2.5'],
     ['Total', 'Under 3.5'],
     ['Arsenal FC total', 'Over 1.5'],
+    ['Double chance', '1X'],
+    ['1x2', 'X'],
   ];
   for (const [title, label] of prohibited) {
     const res = approvedMarkets.matchApprovedMarket(title, label, ev);
-    assert.equal(res.approved, false, `Must reject disabled Over/Under market: "${title}" / "${label}"`);
+    assert.equal(res.approved, false, `Must reject disabled market: "${title}" / "${label}"`);
   }
 
-  // Non-O/U markets (Double Chance, 1x2 Home/Away) remain approved
-  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', ev).approved, true);
+  // Only 1x2 Home (1) and Away (2) remain approved
   assert.equal(approvedMarkets.matchApprovedMarket('1x2', '1', ev).approved, true);
+  assert.equal(approvedMarkets.matchApprovedMarket('1x2', '2', ev).approved, true);
 
   // Even when full stats are supplied, analyze.candidates MUST reject all Over/Under markets
   const fullEv = {
@@ -300,11 +304,12 @@ test('Req 6: Strict 6-market football allowlist completely rejects ALL unapprove
       { i: 2, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
       { i: 3, title: 'Total', label: 'Over 1.5', odds: 1.24 },
       { i: 4, title: 'Double chance', label: '1X', odds: 1.28 },
+      { i: 5, title: '1x2', label: '1', odds: 1.48 },
     ],
   };
   const cands = analyze.candidates(fullEv, { sports: ['football'] });
   assert.equal(cands.length, 1);
-  assert.equal(cands[0].approvedMarketId, 'double_chance');
+  assert.equal(cands[0].approvedMarketId, 'match_result_1x2');
 });
 
 test('Req 7: Domestic cup competitions excluded globally while preserving domestic leagues and international tournaments; unclassified flagged & excluded', () => {
@@ -401,7 +406,8 @@ test('Req 8: Safe match & market selection rejects Plymouth vs Barnet FA Cup 1H 
   assert.equal(cupCands.length, 0, 'FA Cup match must be rejected completely');
   assert.match(String(plymouthBarnet.rejected || ''), /excluded_domestic_cup/);
 
-  // Even in a valid Premier League match, unsafe high odds (> 4.00) or low probability (< 0.62) must be rejected
+  // In a valid Premier League match, unapproved markets, Draw X, <1.20 odds, and weak underdog picks are rejected,
+  // while qualified 1x2 Home Win (including high odds when genuinely supported) is accepted with NO arbitrary max-odds cap!
   const leagueRisky = {
     key: 'football:risky_league',
     sport: 'football',
@@ -417,14 +423,18 @@ test('Req 8: Safe match & market selection rejects Plymouth vs Barnet FA Cup 1H 
       pct: [],
     },
     markets: [
-      { i: 0, title: 'Arsenal FC win to nil', label: 'Yes', odds: 4.50 }, // unsafe odds > 4.00 -> rejected
-      { i: 1, title: 'Both teams to score(GG/NG)', label: 'Yes', odds: 2.10 }, // low prob < 0.62 -> rejected
-      { i: 2, title: 'Double chance', label: '1X', odds: 1.28 }, // safe & strongly supported -> accepted
+      { i: 0, title: 'Arsenal FC win to nil', label: 'Yes', odds: 4.50 }, // unapproved market -> rejected
+      { i: 1, title: 'Both teams to score(GG/NG)', label: 'Yes', odds: 2.10 }, // unapproved market -> rejected
+      { i: 2, title: 'Double chance', label: '1X', odds: 1.28 }, // unapproved market -> rejected
+      { i: 3, title: '1x2', label: 'X', odds: 4.10 }, // Draw -> rejected
+      { i: 4, title: '1x2', label: '2', odds: 6.50 }, // weak away side -> rejected by stats
+      { i: 5, title: '1x2', label: '1', odds: 4.50 }, // strongly supported Home Win -> accepted even above 4.0!
     ],
   };
   const safeCands = analyze.candidates(leagueRisky, { sports: ['football'] });
-  const qualifying = safeCands.filter((c) => c.p >= 0.62);
-  assert.ok(safeCands.every((c) => c.odds <= 4.0), 'No football candidate may exceed MAX_SAFE_FOOTBALL_ODDS (4.0)');
-  assert.ok(qualifying.every((c) => c.p >= 0.62), 'Qualifying football candidates must meet probability >= 0.62');
-  assert.ok(qualifying.some((c) => c.approvedMarketId === 'double_chance'), 'Safe Double Chance 1X must still qualify');
+  assert.equal(safeCands.length, 1);
+  assert.equal(safeCands[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(safeCands[0].canonicalOutcome, 'H');
+  assert.equal(safeCands[0].odds, 4.50, 'No arbitrary MAX_SAFE_FOOTBALL_ODDS cap may block a genuinely supported Home Win');
+  assert.ok(safeCands.every((c) => c.p >= 0.45), 'Qualifying football 1X2 candidates must meet probability >= 0.45');
 });

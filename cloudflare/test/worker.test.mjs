@@ -56,12 +56,108 @@ test('Cloudflare Worker: health endpoint reports ready when configured', async (
   assert.equal(body.acceptingJobs, true);
 });
 
-test('Cloudflare Worker: validates research params strictly', () => {
+test('Cloudflare Worker: validates research params strictly (no upper combined target odds cap)', () => {
   assert.equal(validateResearchParams({ sports: ['football'], scope: 'today', target: 3.5 }).ok, true);
+  assert.equal(validateResearchParams({ sports: ['football'], scope: 'today', target: 25 }).ok, true);
+  assert.equal(validateResearchParams({ sports: ['football'], scope: 'today', target: 25000 }).ok, true);
+  assert.equal(validateResearchParams({ sports: ['football'], scope: 'today', target: 250000 }).ok, true);
   assert.equal(validateResearchParams({ sports: [], scope: 'today', target: 3.5 }).ok, false);
   assert.equal(validateResearchParams({ sports: ['cricket'], scope: 'today', target: 3.5 }).ok, false);
   assert.equal(validateResearchParams({ sports: ['football'], scope: 'range', dateFrom: '2026-11-01', dateTo: '2027-02-01' }).ok, false);
   assert.equal(validateResearchParams({ sports: ['football'], scope: 'today', target: 1.0 }).ok, false);
+});
+
+test('Cloudflare Worker: enforces strict 1X2 Home/Away football market in verifyRunnerCompletion, keeps basketball separate, and exposes bestCandidates in /pools/active', async () => {
+  const rejectDc = verifyRunnerCompletion('done', {
+    request: { target: 2.0 },
+    ticket: { total: 2.1, legs: [{ fixtureId: 1, sport: 'football', home: 'A', away: 'B', market: 'Double Chance', outcome: '1X', approvedMarketId: 'double_chance', odds: 2.1 }] },
+    booking: { ok: true, code: 'DC1234', added: 1, total: 2.1, codeVerifiedIndependently: true, reconciliation: { ok: true } },
+  });
+  assert.equal(rejectDc.verified, false);
+  assert.equal(rejectDc.status, 'booking_failed');
+
+  const rejectDraw = verifyRunnerCompletion('done', {
+    request: { target: 3.0 },
+    ticket: { total: 3.4, legs: [{ fixtureId: 2, sport: 'football', home: 'A', away: 'B', market: '1X2', outcome: 'X', approvedMarketId: 'match_result_1x2', canonicalOutcome: 'X', odds: 3.4 }] },
+    booking: { ok: true, code: 'DR1234', added: 1, total: 3.4, codeVerifiedIndependently: true, reconciliation: { ok: true } },
+  });
+  assert.equal(rejectDraw.verified, false);
+
+  const acceptHighTarget = verifyRunnerCompletion('done', {
+    request: { target: 25000 },
+    ticket: {
+      total: 26400,
+      legs: [
+        { fixtureId: 3, sport: 'football', home: 'Bayern', away: 'Bochum', market: '1X2', outcome: '1', approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', odds: 4400 },
+        { fixtureId: 4, sport: 'basketball', home: 'Celtics', away: 'Hawks', market: 'Winner (incl. overtime)', outcome: 'Celtics', approvedMarketId: 'bb_winner_ot', canonicalOutcome: 'H', odds: 6.0 },
+      ],
+    },
+    booking: { ok: true, code: 'HI2500', added: 2, total: 26400, codeVerifiedIndependently: true, reconciliation: { ok: true } },
+  });
+  assert.equal(acceptHighTarget.verified, true);
+  assert.equal(acceptHighTarget.status, 'done');
+
+  const kv = createMemoryKv();
+  const env = makeEnv(kv);
+  const now = Date.UTC(2026, 11, 18, 9, 0, 0);
+  const kickoff = now + 4 * 3600 * 1000;
+  const mockFetch = async (url) => {
+    if (String(url).includes('/dispatches')) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+  };
+  const createRes = await handleRequest(new Request('https://worker.test/jobs', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'job_hi', params: { sports: ['football'], scope: 'today', target: 25000 } }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(createRes.status, 202);
+  const created = await createRes.json();
+
+  // Live target update > 10000 succeeds
+  const updRes = await handleRequest(new Request('https://worker.test/jobs/job_hi/target', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-client-secret-123', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: 50000 }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+  assert.equal(updRes.status, 200);
+
+  await handleRequest(new Request(`https://worker.test/pools/${created.poolId}/sync`, {
+    method: 'POST',
+    headers: { 'X-Runner-Token': 'test-runner-secret-456', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pool: {
+        poolId: created.poolId,
+        baseKey: created.poolId.replace(/^pool_/, '').replace(/_v1$/, ''),
+        poolVersion: 1,
+        expiresAt: kickoff,
+        fixtures: [{
+          fixtureKey: 'id:901',
+          fixtureId: 901,
+          home: 'Inter',
+          away: 'Lecce',
+          ts: kickoff,
+          kickoffTs: kickoff,
+          status: 'available',
+          bestCandidates: [{
+            approvedMarketId: 'match_result_1x2',
+            market: '1X2',
+            outcome: '1',
+            odds: 1.55,
+            modelProbability: 0.64,
+            reason: 'Strong home form and table lead',
+            msportStats: { h2h: { status: 'verified', homeWins: 4, draws: 1, awayWins: 0, totalMeetings: 5 } },
+          }],
+        }],
+      },
+    }),
+  }), env, {}, { fetch: mockFetch, now: () => now });
+
+  const activeData = await (await handleRequest(new Request('https://worker.test/pools/active?includeFixtures=1', {
+    headers: { Authorization: 'Bearer test-client-secret-123' },
+  }), env, {}, { fetch: mockFetch, now: () => now })).json();
+  assert.equal(activeData.pools[0].fixtures[0].markets.length, 1);
+  assert.equal(activeData.pools[0].fixtures[0].markets[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(activeData.pools[0].fixtures[0].msportStats.h2h.status, 'verified');
 });
 
 test('Cloudflare Worker: dispatches GitHub workflow, blocks duplicates, accepts runner progress, and verifies completion', async () => {

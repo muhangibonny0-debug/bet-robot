@@ -57,8 +57,8 @@ function validateRequest(P, req) {
       throw new Error('Date range cannot exceed 70 days.');
     }
   }
-  if (P.target != null && Number(P.target) !== 0 && (!Number.isFinite(Number(P.target)) || Number(P.target) < 1 || Number(P.target) > 10000)) {
-    throw new Error('Invalid combined-odds target. The requested target must be between 1 and 10000.');
+  if (P.target != null && Number(P.target) !== 0 && (!Number.isFinite(Number(P.target)) || Number(P.target) <= 1)) {
+    throw new Error('Invalid combined-odds target. The requested target must be greater than 1.0.');
   }
   if (P.count != null && Number(P.count) !== 0 && (!Number.isInteger(Number(P.count)) || Number(P.count) < 1 || Number(P.count) > 100)) {
     throw new Error('Invalid selection count. It must be a whole number from 1 to 100.');
@@ -391,9 +391,66 @@ function readPendingTargetUpdate(stateFile, currentTarget) {
     if (!fs.existsSync(f)) return currentTarget;
     const d = JSON.parse(fs.readFileSync(f, 'utf8'));
     const next = Number(d && d.target);
-    if (Number.isFinite(next) && next > 1.0 && next <= 10000) return next;
+    if (Number.isFinite(next) && next > 1.0) return next;
   } catch (_) {}
   return currentTarget;
+}
+
+// Build an explicit, factual statistical explanation whenever the qualified pool genuinely
+// cannot reach the requested target odds (never inventing odds or forcing weak selections).
+function buildInsufficientTargetExplanation({
+  target = 0,
+  legsCount = 0,
+  combinedOdds = 0,
+  counts = {},
+  rejectionReasons = {},
+  stopReason = '',
+  maxSelections = 50,
+} = {}) {
+  const checked = Number(counts.statsChecked || 0);
+  const usable = Number(counts.statsUsable || 0);
+  const missingStats = Number(counts.rejectedNoStats || 0);
+  const domesticCups = Number(counts.excludedDomesticCups || 0);
+  const reasons = rejectionReasons && typeof rejectionReasons === 'object' ? rejectionReasons : {};
+
+  let formRejected = 0;
+  let marketUnsupported = 0;
+  let domesticCupFromEval = 0;
+  const otherBuckets = [];
+  for (const [k, v] of Object.entries(reasons)) {
+    const n = Number(v) || 0;
+    if (!n) continue;
+    if (/^form_selection_rejected:/i.test(k)) {
+      formRejected += n;
+    } else if (/^excluded_domestic_cup:/i.test(k)) {
+      domesticCupFromEval += n;
+    } else if (/no approved market on BangBet was supported/i.test(k)) {
+      marketUnsupported += n;
+    } else if (!/no statistics could be read/i.test(k)) {
+      otherBuckets.push(`${n}x ${k}`);
+    }
+  }
+
+  const breakdownParts = [];
+  if (checked > 0) breakdownParts.push(`${checked} fixture(s) checked (${usable} with usable statistics)`);
+  if (formRejected > 0) breakdownParts.push(`${formRejected} excluded for poor/balanced team form or <2 independent advantage indicators`);
+  if (marketUnsupported > 0) breakdownParts.push(`${marketUnsupported} lacked >=45% 3-way win probability support, multi-indicator evidence gate, or >=1.20 minimum odds`);
+  if (missingStats > 0) breakdownParts.push(`${missingStats} had incomplete/unavailable statistics`);
+  const totalCups = domesticCups + domesticCupFromEval;
+  if (totalCups > 0) breakdownParts.push(`${totalCups} domestic cup fixture(s) excluded`);
+  if (otherBuckets.length > 0) breakdownParts.push(otherBuckets.slice(0, 3).join(', '));
+
+  const detail = breakdownParts.length ? ` Statistical breakdown: ${breakdownParts.join('; ')}.` : '';
+  const tgtStr = Number(target) > 0 ? Number(target).toFixed(2) : String(target);
+  const combStr = Number(combinedOdds) > 0 ? Number(combinedOdds).toFixed(2) : '0.00';
+
+  if (legsCount <= 0) {
+    return `No genuinely qualified selections met the statistical evidence and >=1.20 odds requirements for target ${tgtStr}.${detail} Weak or unsupported fixtures were not forced.`;
+  }
+  if (stopReason === 'limit_50_reached' || stopReason === 'max_selections_limit_reached' || legsCount >= maxSelections) {
+    return `Target odds ${tgtStr} could not be reached within BangBet's ${maxSelections}-selection platform maximum: ${legsCount} qualified selections reached combined odds ${combStr}.${detail} Weak or unsupported fixtures were not forced.`;
+  }
+  return `Target odds ${tgtStr} could not be reached from the available qualified pool: all ${legsCount} genuinely qualified selection(s) were evaluated and reached maximum combined odds ${combStr}.${detail} Weak or unsupported fixtures were not forced.`;
 }
 
 // Compute genuine backend progress object (1%..99% while building; 100% ONLY when completed).
@@ -1045,7 +1102,7 @@ async function main() {
   function syncEditableTarget() {
     if (state.targetLocked) return;
     let next = readPendingTargetUpdate(process.env.LOCAL_STATE_FILE, req.target);
-    if (lastCfTarget && Number.isFinite(lastCfTarget) && lastCfTarget > 1.0 && lastCfTarget <= 10000) {
+    if (lastCfTarget && Number.isFinite(lastCfTarget) && lastCfTarget > 1.0) {
       next = lastCfTarget;
     }
     if (next !== req.target) {
@@ -1973,9 +2030,17 @@ async function main() {
     }
 
     if (!frozenLegs.length) {
-      const reasonsText = Object.entries(why).map(([k, v]) => `${v}x ${k}`).join('; ') || 'no fixtures satisfied evidence thresholds';
+      const honestNoQual = buildInsufficientTargetExplanation({
+        target: req.target,
+        legsCount: 0,
+        combinedOdds: 0,
+        counts: state.counts,
+        rejectionReasons: why,
+        stopReason: state.counts.selectionStopReason,
+        maxSelections: tk.MAX_TICKET_SELECTIONS,
+      });
       state.status = 'no_qualifying';
-      state.error = t.note || ('No qualifying selections found. Reasons: ' + reasonsText);
+      state.error = t.note ? `${t.note} ${honestNoQual}` : honestNoQual;
       state.ticket = {
         status: 'empty',
         note: state.error,
@@ -1986,7 +2051,7 @@ async function main() {
         selectionProgress: t.selectionProgress || null,
         diversification: t.diversification || null,
       };
-      state.booking = { ok: false, why: 'no qualifying selections to book' };
+      state.booking = { ok: false, why: state.error };
       state.progress = buildProgress('incomplete', 'No complete ticket available', started, state.counts, allEvents.length, null);
       await notify('BETBRAIN | RESEARCH STATUS', 'No complete ticket available.', { route: 'chat', jobId: ID });
       return;
@@ -2046,12 +2111,23 @@ async function main() {
     };
     await save(true);
 
-    // Situation C: fewer than 50 qualifying selections and target not reached
+    // Situation C: qualified pool exhausted (or 50-leg BangBet cap reached) before reaching target
     if (!t.bookable) {
+      const honestPartial = buildInsufficientTargetExplanation({
+        target: req.target,
+        legsCount: t.legs.length,
+        combinedOdds: state.ticket.total,
+        counts: state.counts,
+        rejectionReasons: why,
+        stopReason: state.counts.selectionStopReason,
+        maxSelections: tk.MAX_TICKET_SELECTIONS,
+      });
       state.status = 'partial';
+      state.error = honestPartial;
+      state.ticket.note = honestPartial;
       state.booking = {
         ok: false,
-        why: `Only ${t.legs.length} qualifying selections found (combined odds ${state.ticket.total}; target ${req.target} not reached).`,
+        why: honestPartial,
       };
       state.progress = buildProgress('incomplete', 'No complete ticket available', started, state.counts, allEvents.length, null);
       await notify('BETBRAIN | RESEARCH STATUS', 'No complete ticket available.', { route: 'chat', jobId: ID });
@@ -2379,6 +2455,7 @@ module.exports = {
   tallyRejections,
   collectStatsWithRetry,
   buildProgress,
+  buildInsufficientTargetExplanation,
   createTelemetry,
   readPendingTargetUpdate,
   MAX_FIXTURES_TO_CHECK,

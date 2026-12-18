@@ -227,9 +227,10 @@ function compactStatsForPrompt(statsPacket) {
 
 function selectCompactMarketsForPrompt(availableMarkets, maxCount = 45, isFootball = true) {
   const list = Array.isArray(availableMarkets) ? availableMarkets : [];
-  // Keep balanced coverage across all offered market families while avoiding bloated longshot lines
-  const filtered = list.filter((m) => m && Number.isFinite(m.odds) && m.odds >= 1.05 && m.odds <= 15);
-  const src = filtered.length >= 6 ? filtered : list;
+  // Keep balanced coverage across all offered market families without imposing an arbitrary maximum odds cap
+  const minPromptOdds = isFootball ? 1.20 : 1.05;
+  const filtered = list.filter((m) => m && Number.isFinite(m.odds) && m.odds >= minPromptOdds);
+  const src = filtered.length > 0 ? filtered : list;
   const byFamily = new Map();
   for (const m of src) {
     const id = m.approvedMarketId || norm(m.title) || 'other';

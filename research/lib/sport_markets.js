@@ -679,7 +679,7 @@ function isLiveMarketBookable(m) {
   if (m.suspended === true || m.active === false) return false;
   const st = String(m.status || '').toLowerCase();
   if (st === 'suspended' || st === 'inactive' || st === 'closed' || st === 'settled') return false;
-  if (!Number.isFinite(Number(m.odds)) || Number(m.odds) <= 1.0 || Number(m.odds) >= 1000) return false;
+  if (!Number.isFinite(Number(m.odds)) || Number(m.odds) <= 1.0) return false;
   return true;
 }
 

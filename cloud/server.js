@@ -339,8 +339,8 @@ function createCloudServer(opts = {}) {
       try {
         const body = JSON.parse((await readBody(req)) || '{}');
         const target = Number(body.target);
-        if (!Number.isFinite(target) || target <= 1.0 || target > 10000) {
-          return json(res, 400, { ok: false, error: 'Invalid target odds (must be > 1.0 and <= 10000).' });
+        if (!Number.isFinite(target) || target <= 1.0) {
+          return json(res, 400, { ok: false, error: 'Invalid target odds (must be > 1.0).' });
         }
         const cur = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         const locked = cur.targetLocked === true || (cur.progress && cur.progress.targetLocked === true) ||

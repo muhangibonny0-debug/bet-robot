@@ -20,45 +20,41 @@ const SAMPLE_EV = {
   ts: Date.now() + 3600000,
 };
 
-test('Phase 6: All 14 approved football markets match live BangBet labels accurately and enforce strict boundaries (zero handicaps, zero 1H/2H Over/Under, no Corner 1x2 / DNB draw)', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
+test('Phase 6: Strict 1-market football allowlist (Home Win 1 / Away Win 2 ONLY) matches live BangBet labels accurately and rejects all other football markets', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 1);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS[0], 'match_result_1x2');
 
   const cases = [
-    ['Corner 1x2', '1', 'corner_1x2', 'H'],
-    ['Draw no bet', 'Arsenal FC', 'draw_no_bet', 'H'],
-    ['Chelsea FC win to nil', 'No', 'away_win_to_nil', 'A:N'],
-    ['Arsenal FC win to nil', 'Yes', 'home_win_to_nil', 'H:Y'],
-    ['Chelsea FC to score in both halves', 'No', 'away_score_both_halves', 'A:N'],
-    ['Arsenal FC to score in both halves', 'Yes', 'home_score_both_halves', 'H:Y'],
-    ['Chelsea FC total', 'Under 1.5', 'away_team_total', 'A:U:1.5'],
-    ['Arsenal FC total', 'Over 1.5', 'home_team_total', 'H:O:1.5'],
-    ['Both teams to score(GG/NG)', 'Yes', 'btts', 'Y'],
-    ['Total', 'Over 2.5', 'total_goals', 'O:2.5'],
-    ['1x2 (1up)', 'Home', 'match_result_1x2_1up', 'H'],
-    ['Double chance', '1X', 'double_chance', '1X'],
-    ['Arsenal FC to win either half', 'Yes', 'home_win_either_half', 'H:Y'],
-    ['Chelsea FC to win either half', 'No', 'away_win_either_half', 'A:N'],
+    ['1x2', '1', 'match_result_1x2', 'H'],
+    ['1X2', '2', 'match_result_1x2', 'A'],
+    ['Match Result', 'Home', 'match_result_1x2', 'H'],
+    ['Full Time Result', 'Away', 'match_result_1x2', 'A'],
+    ['1x2', 'Arsenal FC', 'match_result_1x2', 'H'],
+    ['1x2', 'Chelsea FC', 'match_result_1x2', 'A'],
   ];
 
-  const matchedIds = new Set();
   for (const [title, label, expId, expCanon] of cases) {
     const res = approvedMarkets.matchApprovedMarket(title, label, SAMPLE_EV);
     assert.equal(res.approved, true, `expected approved for "${title} / ${label}", got ${JSON.stringify(res)}`);
     assert.equal(res.approvedMarketId, expId, `wrong id for "${title} / ${label}"`);
     assert.equal(res.canonicalOutcome, expCanon, `wrong canonicalOutcome for "${title} / ${label}"`);
-    matchedIds.add(res.approvedMarketId);
   }
-  assert.equal(matchedIds.size, 14, 'all 14 approved market IDs must be matched');
 
-  // Strict negative boundary checks: ALL 1H/2H Over/Under, ALL handicaps, draws on Corner 1x2 / DNB, and dropped markets rejected
+  // Strict negative boundary checks: Draw (X), Double Chance, 1up/2up, Over/Under, BTTS, DNB, Win Either Half, Corners, Handicaps all rejected
+  assert.equal(approvedMarkets.matchApprovedMarket('1x2', 'X', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('1x2', 'Draw', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Double chance', '1X', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('1x2 (1up)', 'Home', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Total', 'Over 2.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Over 0.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1st half - total', 'Under 0.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Over 0.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('2nd half - total', 'Under 1.5', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Corner 1x2', '1', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Corner 1x2', 'X', SAMPLE_EV).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Corner 1x2', 'Draw', SAMPLE_EV).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('Draw no bet', 'X', SAMPLE_EV).approved, false);
-  assert.equal(approvedMarkets.matchApprovedMarket('1x2', '1', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Draw no bet', 'Arsenal FC', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Both teams to score(GG/NG)', 'Yes', SAMPLE_EV).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('Arsenal FC to win either half', 'Yes', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Arsenal FC clean sheet', 'Yes', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('Total corners', 'Over 8.5', SAMPLE_EV).approved, false);
   assert.equal(approvedMarkets.matchApprovedMarket('1st half - 1x2', '1', SAMPLE_EV).approved, false);
@@ -201,14 +197,14 @@ test('Phase 5, 7, 12: AI Analyst validates structured JSON, rejects fabricated m
       pct: [],
     },
     markets: [
-      { i: 0, title: '1x2 (1up)', label: '1', odds: 1.48 },
-      { i: 1, title: 'Double chance', label: '1X', odds: 1.14 },
-      { i: 2, title: 'Total', label: 'Over 1.5', odds: 1.25 },
-      { i: 3, title: 'Draw no bet', label: 'Arsenal FC', odds: 1.18 },
+      { i: 0, title: '1x2', label: '1', odds: 1.55 },
+      { i: 1, title: '1x2', label: 'X', odds: 3.90 },
+      { i: 2, title: '1x2', label: '2', odds: 5.80 },
+      { i: 3, title: 'Double chance', label: '1X', odds: 1.14 },
     ],
   };
 
-  // Mock Groq returning 1 fabricated market + 3 valid ranked markets (truncated/filtered to 3)
+  // Mock Groq returning valid 1x2 Home/Away recommendations + unapproved markets (filtered to approved only)
   let calls = 0;
   const mockFetch = async () => {
     calls++;
@@ -232,11 +228,10 @@ test('Phase 5, 7, 12: AI Analyst validates structured JSON, rejects fabricated m
                 noSelection: false,
                 noSelectionReason: '',
                 recommendations: [
-                  { rank: 1, approvedMarketId: 'match_result_1x2_1up', marketName: '1x2 (1up)', outcome: '1', canonicalOutcome: 'H', line: null, odds: 1.48, explanation: 'Dominant home metrics', confidenceAssessment: 'high', evidenceStrength: 0.76 },
-                  { rank: 2, approvedMarketId: 'total_goals', marketName: 'Total', outcome: 'Over 1.5', canonicalOutcome: 'O:1.5', line: 1.5, odds: 1.25, explanation: 'High combined expected goals', confidenceAssessment: 'high', evidenceStrength: 0.80 },
-                  { rank: 3, approvedMarketId: 'draw_no_bet', marketName: 'Draw No Bet', outcome: 'Arsenal FC', canonicalOutcome: 'H', line: null, odds: 1.18, explanation: 'Draw protection', confidenceAssessment: 'high', evidenceStrength: 0.84 },
+                  { rank: 1, approvedMarketId: 'match_result_1x2', marketName: '1x2', outcome: '1', canonicalOutcome: 'H', line: null, odds: 1.55, explanation: 'Dominant home metrics', confidenceAssessment: 'high', evidenceStrength: 0.76 },
+                  { rank: 2, approvedMarketId: 'match_result_1x2', marketName: '1x2', outcome: '2', canonicalOutcome: 'A', line: null, odds: 5.80, explanation: 'Secondary live market entry', confidenceAssessment: 'low', evidenceStrength: 0.50 },
                 ],
-                rejectedAlternatives: [{ market: 'Corner 1X2', reason: 'Missing corner stats' }],
+                rejectedAlternatives: [{ market: 'Double Chance', reason: 'Unapproved market' }],
                 requestedMissingFields: [],
               }),
             },
@@ -252,23 +247,18 @@ test('Phase 5, 7, 12: AI Analyst validates structured JSON, rejects fabricated m
   assert.equal(aiRes.aiSource, 'groq');
   assert.equal(calls, 1);
   assert.equal(aiRes.tokens.total, 750);
-  assert.equal(aiRes.analysis.recommendations.length, 3);
+  assert.equal(aiRes.analysis.recommendations.length, 2);
 
   // Fallback Test 1: Rank 1 unavailable -> falls back cleanly to Rank 2
-  const liveWithoutRank1 = ev.markets.filter((m) => m.title !== '1x2 (1up)');
+  const liveWithoutRank1 = ev.markets.filter((m) => !(m.title === '1x2' && m.label === '1'));
   const fb2 = aiAnalyst.resolveRankedSelectionWithFallback(aiRes.analysis, liveWithoutRank1, ev);
-  assert.equal(fb2.selected.approvedMarketId, 'total_goals');
+  assert.equal(fb2.selected.approvedMarketId, 'match_result_1x2');
+  assert.equal(fb2.selected.canonicalOutcome, 'A');
   assert.equal(fb2.trace.rank1Attempted, true);
   assert.equal(fb2.trace.rank2Fallback, true);
   assert.equal(fb2.trace.rank3Fallback, false);
 
-  // Fallback Test 2: Rank 1 & Rank 2 unavailable -> falls back cleanly to Rank 3
-  const liveOnlyRank3 = ev.markets.filter((m) => m.title === 'Draw no bet');
-  const fb3 = aiAnalyst.resolveRankedSelectionWithFallback(aiRes.analysis, liveOnlyRank3, ev);
-  assert.equal(fb3.selected.approvedMarketId, 'draw_no_bet');
-  assert.equal(fb3.trace.rank3Fallback, true);
-
-  // Fallback Test 3: All 3 unavailable -> skips fixture without substituting unanalyzed Double Chance!
+  // Fallback Test 2: All ranked recommendations unavailable -> skips fixture without substituting unanalyzed Double Chance!
   const liveOnlyUnanalyzed = ev.markets.filter((m) => m.title === 'Double chance');
   const fbSkip = aiAnalyst.resolveRankedSelectionWithFallback(aiRes.analysis, liveOnlyUnanalyzed, ev);
   assert.equal(fbSkip.selected, null);
@@ -314,27 +304,20 @@ test('Phase 12: Evaluating approved 14-market football catalog in analyze.js whi
       pct: [],
     },
     markets: [
-      { i: 0, title: 'Draw no bet', label: 'Arsenal FC', odds: 1.20 },
-      { i: 1, title: 'Both teams to score(GG/NG)', label: 'No', odds: 1.72 },
-      { i: 2, title: '1st half - total', label: 'Over 0.5', odds: 1.32 },
-      { i: 3, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
-      { i: 4, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.25 },
-      { i: 5, title: 'Asian handicap', label: 'Arsenal FC +0.5', odds: 1.14 },
-      { i: 6, title: 'Asian handicap', label: 'Arsenal FC +1', odds: 1.08 },
-      { i: 7, title: 'Chelsea FC to score in both halves', label: 'No', odds: 1.08 },
-      { i: 8, title: 'Arsenal FC win to nil', label: 'Yes', odds: 2.05 },
+      { i: 0, title: '1x2', label: '1', odds: 1.55 },
+      { i: 1, title: '1x2', label: 'X', odds: 3.80 },
+      { i: 2, title: '1x2', label: '2', odds: 5.90 },
+      { i: 3, title: 'Draw no bet', label: 'Arsenal FC', odds: 1.20 },
+      { i: 4, title: 'Both teams to score(GG/NG)', label: 'No', odds: 1.72 },
+      { i: 5, title: '1st half - total', label: 'Over 0.5', odds: 1.32 },
+      { i: 6, title: '2nd half - total', label: 'Over 0.5', odds: 1.22 },
+      { i: 7, title: 'Arsenal FC to win either half', label: 'Yes', odds: 1.25 },
+      { i: 8, title: 'Asian handicap', label: 'Arsenal FC +0.5', odds: 1.14 },
       { i: 9, title: 'Highest scoring half', label: '2nd half', odds: 2.05 },
     ],
   };
   const cands = analyze.candidates(ev, { sports: ['football'], markets: [] });
-  assert.equal(cands.length, 5, 'all 5 approved 14-catalog markets evaluated; 1H/2H Over/Under + 2 Asian Handicaps + 1 Highest Scoring Half rejected');
-  const ids = new Set(cands.map((c) => c.approvedMarketId));
-  for (const id of [
-    'draw_no_bet', 'btts',
-    'home_win_either_half', 'away_score_both_halves', 'home_win_to_nil',
-  ]) {
-    assert.ok(ids.has(id), `expected evaluated candidate for ${id}`);
-  }
-  assert.equal(ids.has('first_half_total'), false, '1st half total must never be evaluated');
-  assert.equal(ids.has('second_half_total'), false, '2nd half total must never be evaluated');
+  assert.equal(cands.length, 1, 'only qualified 1x2 Home Win evaluated; Draw X, DNB, BTTS, WEH, 1H/2H Over/Under, Handicaps rejected');
+  assert.equal(cands[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(cands[0].canonicalOutcome, 'H');
 });

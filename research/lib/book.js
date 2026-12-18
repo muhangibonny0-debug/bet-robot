@@ -360,7 +360,7 @@ async function addLeg(site, page, leg, scope = 'today', req = null, expectedBefo
     return { ok: false, unavailable: true, fatalSlipState: false, why: diag.why, diag };
   }
   diag.oddsAfter = m.odds;
-  if (!Number.isFinite(m.odds) || m.odds <= 1.0 || m.odds >= 1000) {
+  if (!Number.isFinite(m.odds) || m.odds <= 1.0) {
     diag.why = `displayed odds (${m.odds}) are invalid or suspended`;
     diag.unavailable = true;
     return { ok: false, unavailable: true, fatalSlipState: false, why: diag.why, diag };

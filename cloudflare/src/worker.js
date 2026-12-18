@@ -116,8 +116,8 @@ export function validateResearchParams(params) {
   }
   if (params.target != null && Number(params.target) !== 0) {
     const tg = Number(params.target);
-    if (!Number.isFinite(tg) || tg <= 1.0 || tg > 10000) {
-      return { ok: false, error: 'Target odds must be greater than 1.0 and at most 10000.' };
+    if (!Number.isFinite(tg) || tg <= 1.0) {
+      return { ok: false, error: 'Target odds must be greater than 1.0.' };
     }
   }
   if (params.count != null && Number(params.count) !== 0) {
@@ -602,11 +602,7 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
     };
   }
   const APPROVED_FOOTBALL_IDS = new Set([
-    'match_result_1x2', 'match_result_1x2_1up', 'double_chance', 'draw_no_bet',
-    'home_win_either_half', 'away_win_either_half',
-    'home_win_to_nil', 'away_win_to_nil',
-    'home_score_both_halves', 'away_score_both_halves',
-    'btts', 'corner_1x2',
+    'match_result_1x2',
   ]);
   const DOMESTIC_CUP_RE = /\b(fa\s+cup|efl\s+cup|carabao\s+cup|league\s+cup|community\s+shield|efl\s+trophy|fa\s+trophy|fa\s+vase|scottish\s+cup|welsh\s+cup|irish\s+cup|fai\s+cup|copa\s+del\s+rey|coppa\s+italia|dfb[\s-]*pokal|coupe\s+de\s+france|coupe\s+de\s+la\s+ligue|knvb\s+beker|beker\s+van\s+belgi|belgian\s+cup|croky\s+cup|ta[cç]a\s+de\s+portugal|ta[cç]a\s+da\s+liga|copa\s+argentina|copa\s+do\s+brasil|us\s+open\s+cup|emperor'?s\s+cup|korea\s+cup|t[uü]rkiye\s+kupas|turkish\s+cup|greek\s+cup|swiss\s+cup|[oö]fb\s+cup|svenska\s+cupen|nm\s+cupen|dbu\s+pokalen|puchar\s+polski|mol\s+cup|magyar\s+kupa|cupa\s+rom|hrvatski\s+kup|kup\s+srbije|russian\s+cup|ukrainian\s+cup|egypt\s+cup|nedbank\s+cup|uganda\s+cup|super\s*cup|supercopa|supercoppa|pokal|beker|cupen|pokalen|puchar|kupa|trophy|shield)\b/i;
   const TEAM_SPECIFIC_FOOTBALL_IDS = new Set([
@@ -639,7 +635,7 @@ export function verifyRunnerCompletion(incomingStatus, payload, existingJob = nu
       return {
         status: 'booking_failed',
         verified: false,
-        note: `Coordinator rejected unapproved football market "${mid}" (Over/Under markets are disabled; only the 12 approved non-O/U markets are allowed).`,
+        note: `Coordinator rejected unapproved football market "${mid}" (only Match Result 1X2 Home Win or Away Win is allowed).`,
       };
     }
     const legComp = String(leg.competition || leg.league || '').trim();
@@ -1426,8 +1422,8 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       return json({ ok: false, error: 'Invalid JSON body.' }, 400);
     }
     const target = Number(body && body.target);
-    if (!Number.isFinite(target) || target <= 1.0 || target > 10000) {
-      return json({ ok: false, error: 'Invalid target odds (must be > 1.0 and <= 10000).' }, 400);
+    if (!Number.isFinite(target) || target <= 1.0) {
+      return json({ ok: false, error: 'Invalid target odds (must be > 1.0).' }, 400);
     }
     const locked = job.targetLocked === true ||
       (job.progress && job.progress.targetLocked === true) ||
@@ -1558,7 +1554,9 @@ export async function handleRequest(request, env, ctx, deps = {}) {
       };
       if (includeFixtures && Array.isArray(pool.fixtures)) {
         item.fixtures = pool.fixtures.slice(0, 200).map((f) => {
-          const cands = Array.isArray(f.candidates) ? f.candidates : (Array.isArray(f.cands) ? f.cands : []);
+          const cands = Array.isArray(f.bestCandidates)
+            ? f.bestCandidates
+            : (Array.isArray(f.candidates) ? f.candidates : (Array.isArray(f.cands) ? f.cands : []));
           const topCand = cands[0] || f.bestCandidate || null;
           return {
             fixtureId: f.fixtureId || 0,

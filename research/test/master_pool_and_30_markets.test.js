@@ -48,77 +48,72 @@ const EV_ARS_CHE = {
 };
 
 // =============================================================================
-// 16.1 UNIT TESTS — ALL 16 APPROVED FOOTBALL MARKETS
+// 16.1 UNIT TESTS — STRICT 1-MARKET FOOTBALL ALLOWLIST (HOME WIN 1 / AWAY WIN 2)
 // =============================================================================
-test('16.1 Exact 14 approved football markets are defined with zero handicaps and zero 1H/2H Over/Under', () => {
-  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 14);
-  assert.equal(approvedMarkets.listApprovedMarkets().length, 14);
-  for (const id of approvedMarkets.APPROVED_MARKET_IDS) {
-    assert.ok(!/handicap|spread|2up|first_goal|last_goal|ht_ft|clean_sheet|total_corners|first_half_total|second_half_total/i.test(id), `Prohibited market in whitelist: ${id}`);
-  }
+test('16.1 Strict 1-market football allowlist (match_result_1x2 Home Win 1 / Away Win 2 ONLY) is defined with zero handicaps, zero Over/Under, and zero Draw', () => {
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS.length, 1);
+  assert.equal(approvedMarkets.listApprovedMarkets().length, 1);
+  assert.equal(approvedMarkets.APPROVED_MARKET_IDS[0], 'match_result_1x2');
 
   const samples = [
-    ['Corner 1x2', 'Arsenal', 'corner_1x2', 'ft', null, ''],
-    ['Draw no bet', 'Arsenal', 'draw_no_bet', 'ft', null, ''],
-    ['Chelsea win to nil', 'No', 'away_win_to_nil', 'ft', null, 'Chelsea'],
-    ['Arsenal win to nil', 'Yes', 'home_win_to_nil', 'ft', null, 'Arsenal'],
-    ['Chelsea to score in both halves', 'No', 'away_score_both_halves', 'ft', null, 'Chelsea'],
-    ['Arsenal to score in both halves', 'Yes', 'home_score_both_halves', 'ft', null, 'Arsenal'],
-    ['Chelsea total', 'Under 1.5', 'away_team_total', 'ft', 1.5, 'Chelsea'],
-    ['Arsenal total', 'Over 1.5', 'home_team_total', 'ft', 1.5, 'Arsenal'],
-    ['Both teams to score(GG/NG)', 'Yes', 'btts', 'ft', null, ''],
-    ['Total', 'Over 2.5', 'total_goals', 'ft', 2.5, ''],
-    ['1x2 (1up)', '1', 'match_result_1x2_1up', 'ft', null, ''],
-    ['Double chance', '1X', 'double_chance', 'ft', null, ''],
-    ['Arsenal to win either half', 'Yes', 'home_win_either_half', 'ft', null, 'Arsenal'],
-    ['Chelsea to win either half', 'No', 'away_win_either_half', 'ft', null, 'Chelsea'],
+    ['1x2', '1', 'match_result_1x2', 'ft', 'H'],
+    ['1X2', '2', 'match_result_1x2', 'ft', 'A'],
+    ['Match Result', 'Home', 'match_result_1x2', 'ft', 'H'],
+    ['Match Result', 'Away', 'match_result_1x2', 'ft', 'A'],
+    ['1x2', 'Arsenal', 'match_result_1x2', 'ft', 'H'],
+    ['1x2', 'Chelsea', 'match_result_1x2', 'ft', 'A'],
   ];
 
-  const matchedIds = new Set();
-  for (const [title, label, expectedId, expectedPeriod, expectedLine, expectedTeam] of samples) {
+  for (const [title, label, expectedId, expectedPeriod, expectedCanon] of samples) {
     const res = approvedMarkets.matchApprovedMarket(title, label, EV_ARS_CHE);
     assert.equal(res.approved, true, `Expected approved for "${title}" / "${label}", got ${JSON.stringify(res)}`);
     assert.equal(res.approvedMarketId, expectedId);
     assert.equal(res.period, expectedPeriod);
-    if (expectedLine != null) assert.equal(res.line, expectedLine);
-    if (expectedTeam) assert.equal(res.selectedTeam, expectedTeam);
+    assert.equal(res.canonicalOutcome, expectedCanon);
     assert.equal(res.hcp, undefined, 'Football market must never carry hcp');
-    matchedIds.add(res.approvedMarketId);
   }
-  assert.equal(matchedIds.size, 14, 'All 14 approved football markets must be verified');
 
-  // Evaluate all 14 through analyze.candidates with complete stats
-  const evAll14 = {
+  // Evaluate 1x2 through analyze.candidates with complete stats
+  const evStrict = {
     ...EV_ARS_CHE,
-    markets: samples.map(([title, label], idx) => ({
-      i: idx, title, label, odds: 1.55, marketId: `m_${idx}`, outcomeId: `o_${idx}`,
-    })),
+    markets: [
+      { i: 0, title: '1x2', label: '1', odds: 1.55, marketId: 'm_0', outcomeId: 'o_0' },
+      { i: 1, title: '1x2', label: 'X', odds: 3.90, marketId: 'm_1', outcomeId: 'o_1' },
+      { i: 2, title: '1x2', label: '2', odds: 5.80, marketId: 'm_2', outcomeId: 'o_2' },
+      { i: 3, title: 'Double chance', label: '1X', odds: 1.22, marketId: 'm_3', outcomeId: 'o_3' },
+      { i: 4, title: 'Total', label: 'Over 2.5', odds: 1.75, marketId: 'm_4', outcomeId: 'o_4' },
+    ],
   };
-  const cands = analyze.candidates(evAll14, { sports: ['football'] });
-  const evalIds = new Set(cands.map((c) => c.approvedMarketId));
-  assert.equal(evalIds.size, 14, 'All 14 approved football markets must evaluate when stats are complete');
-  for (const c of cands) {
-    assert.equal(c.hcp, undefined);
-    assert.equal(c.handicap, undefined);
-  }
+  const cands = analyze.candidates(evStrict, { sports: ['football'] });
+  assert.equal(cands.length, 1, 'Only qualified Home Win 1 must evaluate');
+  assert.equal(cands[0].approvedMarketId, 'match_result_1x2');
+  assert.equal(cands[0].canonicalOutcome, 'H');
+  assert.equal(cands[0].hcp, undefined);
+  assert.equal(cands[0].handicap, undefined);
 });
 
 // =============================================================================
 // 16.2 FOOTBALL MARKET NEGATIVE TESTS
 // =============================================================================
-test('16.2 Football negative tests reject generic team, wrong team, handicap, 1st/last goal, HT/FT, Corner 1x2 draw, DNB draw, dropped markets, wrong period/line/outcome', () => {
+test('16.2 Football negative tests reject Draw X, Double Chance, Over/Under, 1up/2up, DNB, BTTS, Corners, Handicaps, and wrong team identity', () => {
   const negatives = [
+    ['1X2', 'X', 'standalone draw X strictly prohibited'],
+    ['1X2', 'Draw', 'standalone draw strictly prohibited'],
+    ['Double chance', '1X', 'double chance not in strict 1x2 pool'],
+    ['1x2 (1up)', '1', '1up early payout not in strict 1x2 pool'],
+    ['Draw no bet', 'Arsenal', 'draw no bet not in strict 1x2 pool'],
+    ['Total', 'Over 2.5', 'over/under not in strict 1x2 pool'],
     ['Team to score in both halves', 'Yes', 'generic team without identity'],
     ['Team to win either half', 'Yes', 'generic team without identity on win either half'],
     ['Liverpool to score in both halves', 'Yes', 'wrong team not in fixture'],
     ['Home (Liverpool) total', 'Over 1.5', 'wrong team inside home label'],
+    ['Corner 1x2', '1', 'corner 1x2 not in strict 1x2 pool'],
     ['Corner 1x2', 'X', 'corner 1x2 draw strictly prohibited'],
     ['Corner 1x2', 'Draw', 'corner 1x2 draw strictly prohibited'],
     ['Draw no bet', 'X', 'draw no bet draw strictly prohibited'],
-    ['1X2', 'Home', 'regular 1X2 not in 16 markets'],
-    ['Arsenal clean sheet', 'Yes', 'clean sheet not in 16 markets'],
-    ['Total corners', 'Over 9.5', 'total corners not in 16 markets'],
-    ['1st half - 1X2', 'Home', '1st half 1X2 not in 16 markets'],
+    ['Arsenal clean sheet', 'Yes', 'clean sheet not approved'],
+    ['Total corners', 'Over 9.5', 'total corners not approved'],
+    ['1st half - 1X2', 'Home', '1st half 1X2 not approved'],
     ['Asian Handicap', 'Home (+0.5)', 'positive asian handicap'],
     ['Asian Handicap', 'Away (-1.5)', 'negative asian handicap'],
     ['Asian Handicap', 'Home (+1)', 'integer asian handicap'],
@@ -127,13 +122,13 @@ test('16.2 Football negative tests reject generic team, wrong team, handicap, 1s
     ['First goal', 'Arsenal', 'first goal'],
     ['Last goal', 'Chelsea', 'last goal'],
     ['Half Time / Full Time', '1/1', 'HT/FT'],
-    ['1X2 (2UP)', 'Home', '2UP not in 16 markets'],
-    ['Highest scoring half', '2nd half', 'highest scoring half not in 16'],
+    ['1X2 (2UP)', 'Home', '2UP not approved'],
+    ['Highest scoring half', '2nd half', 'highest scoring half not approved'],
     ['Total', '1st half Over 1.5', 'period mismatch between title and label'],
     ['1st half - Total corners', 'Over 4.5', 'half corners not approved'],
     ['1st half - Draw no bet', 'Arsenal', '1H DNB not approved'],
     ['Total 2.5', 'Over 3.5', 'line conflict'],
-    ['1X2 (1UP)', 'Liverpool', 'wrong outcome team'],
+    ['1X2', 'Liverpool', 'wrong outcome team'],
     ['Odd/Even', 'Odd', 'unsupported odd/even'],
   ];
 
@@ -297,8 +292,8 @@ test('16.4 Master pool enforces 100-fixture cap, 1..5 competition diversity, ded
     rawEvents.push(ev);
     allQualifying.push({
       evKey: ev.key, fixtureId: fid, sport: 'football', country: ev.country, league: ev.league,
-      home: ev.home, away: ev.away, ts: ev.ts, market: '1x2 (1up)', outcome: 'Home',
-      approvedMarketId: 'match_result_1x2_1up', canonicalOutcome: 'H', period: 'ft',
+      home: ev.home, away: ev.away, ts: ev.ts, market: '1X2', outcome: '1',
+      approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', period: 'ft',
       odds: 1.45, p: 0.72, score: 0.85 - i * 0.0001,
     });
   }
@@ -314,8 +309,8 @@ test('16.4 Master pool enforces 100-fixture cap, 1..5 competition diversity, ded
       rawEvents.push(ev);
       allQualifying.push({
         evKey: ev.key, fixtureId: fid, sport: 'football', country: ev.country, league: ev.league,
-        home: ev.home, away: ev.away, ts: ev.ts, market: 'Double Chance', outcome: '1X',
-        approvedMarketId: 'double_chance', canonicalOutcome: '1X', period: 'ft',
+        home: ev.home, away: ev.away, ts: ev.ts, market: '1X2', outcome: '1',
+        approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', period: 'ft',
         odds: 1.32, p: 0.78, score: 0.80 - (c * 5 + j) * 0.0005,
       });
     }
@@ -380,8 +375,8 @@ test('16.5 Sequential tickets consume from cursor, advance cursor, skip unavaila
     cands.push({
       evKey: `football:${3000 + i}`, fixtureId: 3000 + i, sport: 'football',
       country: 'Test', league: comp, home: `Home ${i}`, away: `Away ${i}`,
-      ts: nowMs + (i + 2) * 3600000, market: '1x2 (1up)', outcome: 'Home',
-      approvedMarketId: 'match_result_1x2_1up', canonicalOutcome: 'H', period: 'ft',
+      ts: nowMs + (i + 2) * 3600000, market: '1X2', outcome: '1',
+      approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', period: 'ft',
       odds: 2.0, p: 0.75, score: 0.90 - i * 0.005,
     });
   }
@@ -471,8 +466,8 @@ test('16.6 Africa/Kampala expiry: 2-day and weekend pools do NOT expire at midni
   const pool = poolLedger.buildMasterResearchPool({
     poolIdentity: idInfo,
     qualifyingCandidates: [
-      { evKey: 'f:1', fixtureId: 1, sport: 'football', league: 'L1', home: 'A', away: 'B', ts: day1Kickoff, market: '1x2 (1up)', outcome: 'Home', approvedMarketId: 'match_result_1x2_1up', canonicalOutcome: 'H', period: 'ft', odds: 1.8, p: 0.7, score: 0.8 },
-      { evKey: 'f:2', fixtureId: 2, sport: 'football', league: 'L2', home: 'C', away: 'D', ts: day2Kickoff, market: '1x2 (1up)', outcome: 'Home', approvedMarketId: 'match_result_1x2_1up', canonicalOutcome: 'H', period: 'ft', odds: 1.9, p: 0.7, score: 0.79 },
+      { evKey: 'f:1', fixtureId: 1, sport: 'football', league: 'L1', home: 'A', away: 'B', ts: day1Kickoff, market: '1X2', outcome: '1', approvedMarketId: 'match_result_1x2', canonicalOutcome: 'H', period: 'ft', odds: 1.8, p: 0.7, score: 0.8 },
+      { evKey: 'f:2', fixtureId: 2, sport: 'football', league: 'L2', home: 'C', away: 'D', ts: day2Kickoff, market: '1X2', outcome: '2', approvedMarketId: 'match_result_1x2', canonicalOutcome: 'A', period: 'ft', odds: 1.9, p: 0.7, score: 0.79 },
     ],
     nowMs: day1Morning,
   });

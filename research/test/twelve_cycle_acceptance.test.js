@@ -210,94 +210,83 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
     const cycleSpecs = [
       {
         cycleNum: 1,
-        name: 'Cycle 1: Football Multi-Leg (Target 20)',
+        name: 'Cycle 1: Football Multi-Leg 1X2 Home Win (Target 20)',
         target: 20,
         fixtureCount: 45,
         marketBuilder: ({ fid, idx }) => [
-          { i: 0, title: 'Double chance', label: '1X', odds: 1.28 + (idx % 3) * 0.03, marketId: `m2_${fid}`, outcomeId: `o2_${fid}` },
+          { i: 0, title: '1X2', label: '1', odds: 1.28 + (idx % 3) * 0.03, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
           { i: 1, title: 'Total', label: 'Over 1.5', odds: 1.32, marketId: `m5_${fid}`, outcomeId: `o5_${fid}` },
         ],
       },
       {
         cycleNum: 2,
-        name: 'Cycle 2: Diverse Approved Football Markets (Target 50)',
+        name: 'Cycle 2: Strict 1X2 Home Win Filtering Unapproved Markets (Target 50)',
         target: 50,
         fixtureCount: 55,
-        marketBuilder: ({ home, away, fid, idx }) => {
-          const pick = idx % 6;
-          if (pick === 0) return [{ i: 0, title: '1X2', label: '1', odds: 1.42, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: 'Draw no bet', label: home, odds: 1.28, marketId: `m3_${fid}`, outcomeId: `o3_${fid}` }];
-          if (pick === 2) return [{ i: 0, title: '1x2 (1up)', label: 'Home', odds: 1.30, marketId: `m4_${fid}`, outcomeId: `o4_${fid}` }];
-          if (pick === 3) return [{ i: 0, title: 'Both teams to score', label: 'No', odds: 1.48, marketId: `m6_${fid}`, outcomeId: `o6_${fid}` }];
-          if (pick === 4) return [{ i: 0, title: `${home} total`, label: 'Over 0.5', odds: 1.28, marketId: `m7_${fid}`, outcomeId: `o7_${fid}` }];
-          return [{ i: 0, title: `${away} to score in both halves`, label: 'No', odds: 1.26, marketId: `m12_${fid}`, outcomeId: `o12_${fid}` }];
-        },
+        marketBuilder: ({ home, fid, idx }) => [
+          { i: 0, title: '1X2', label: '1', odds: 1.34 + (idx % 3) * 0.04, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
+          { i: 1, title: 'Double chance', label: '1X', odds: 1.22, marketId: `m2_${fid}`, outcomeId: `o2_${fid}` },
+          { i: 2, title: 'Draw no bet', label: home, odds: 1.28, marketId: `m3_${fid}`, outcomeId: `o3_${fid}` },
+        ],
       },
       {
         cycleNum: 3,
-        name: 'Cycle 3: Team Goals & Win Either Half Markets (Target 50)',
+        name: 'Cycle 3: Match Result Home Labels (Target 50)',
         target: 50,
         fixtureCount: 50,
-        marketBuilder: ({ home, fid, idx }) => {
-          const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: `${home} to win either half`, label: 'Yes', odds: 1.32, marketId: `m16_${fid}`, outcomeId: `o16_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: `${home} total`, label: 'Over 0.5', odds: 1.38, marketId: `m17_${fid}`, outcomeId: `o17_${fid}` }];
-          return [{ i: 0, title: 'Draw no bet', label: home, odds: 1.46, marketId: `m19_${fid}`, outcomeId: `o19_${fid}` }];
-        },
+        marketBuilder: ({ home, fid, idx }) => [
+          { i: 0, title: idx % 2 === 0 ? 'Match Result' : '1x2', label: idx % 3 === 0 ? home : '1', odds: 1.36 + (idx % 3) * 0.03, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
+        ],
       },
       {
         cycleNum: 4,
-        name: 'Cycle 4: Win To Nil & Both Halves Markets (Target 50)',
+        name: 'Cycle 4: Full Time Result Home Favorites (Target 50)',
         target: 50,
         fixtureCount: 50,
-        marketBuilder: ({ home, away, fid, idx }) => {
-          const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: `${away} to score in both halves`, label: 'No', odds: 1.30, marketId: `m22_${fid}`, outcomeId: `o22_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: `${home} win to nil`, label: 'Yes', odds: 1.42, marketId: `m23_${fid}`, outcomeId: `o23_${fid}` }];
-          return [{ i: 0, title: 'Double chance', label: '1X', odds: 1.36, marketId: `m25_${fid}`, outcomeId: `o25_${fid}` }];
-        },
+        marketBuilder: ({ fid, idx }) => [
+          { i: 0, title: 'Full Time Result', label: 'Home', odds: 1.35 + (idx % 3) * 0.03, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
+          { i: 1, title: '1x2', label: 'X', odds: 3.95, marketId: `mx_${fid}`, outcomeId: `ox_${fid}` },
+        ],
       },
       {
         cycleNum: 5,
-        name: 'Cycle 5: Home & Away Team-Specific Markets incl. CD Coria vs Malaga CF (Target 100)',
+        name: 'Cycle 5: Explicit Team Labels incl. CD Coria vs Malaga CF (Target 100)',
         target: 100,
         fixtureCount: 60,
         customFirstFixture: { home: 'CD Coria', away: 'Malaga CF' },
-        marketBuilder: ({ home, away, fid, idx }) => [
-          { i: 0, title: `${idx % 2 === 0 ? away : home} to score in both halves`, label: 'No', odds: 1.36, marketId: `m11_${fid}`, outcomeId: `o11_${fid}` },
+        marketBuilder: ({ home, fid }) => [
+          { i: 0, title: '1x2', label: home, odds: 1.36, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
       {
         cycleNum: 6,
-        name: 'Cycle 6: Team Totals & Clean Sheets & Win to Nil (Target 100)',
+        name: 'Cycle 6: Rejecting Over/Under & Clean Sheets While Keeping 1X2 (Target 100)',
         target: 100,
         fixtureCount: 60,
-        marketBuilder: ({ home, away, fid, idx }) => {
-          const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: `${home} total`, label: 'Over 1.5', odds: 1.44, marketId: `m7_${fid}`, outcomeId: `o7_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: `${home} clean sheet`, label: 'Yes', odds: 1.48, marketId: `m9_${fid}`, outcomeId: `o9_${fid}` }];
-          return [{ i: 0, title: `${away} total`, label: 'Under 1.5', odds: 1.34, marketId: `m8_${fid}`, outcomeId: `o8_${fid}` }];
-        },
+        marketBuilder: ({ home, fid }) => [
+          { i: 0, title: '1X2', label: '1', odds: 1.38, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
+          { i: 1, title: `${home} clean sheet`, label: 'Yes', odds: 1.48, marketId: `m9_${fid}`, outcomeId: `o9_${fid}` },
+          { i: 2, title: `${home} total`, label: 'Over 1.5', odds: 1.44, marketId: `m7_${fid}`, outcomeId: `o7_${fid}` },
+        ],
       },
       {
         cycleNum: 7,
-        name: 'Cycle 7: Corners Approved Markets (Target 50)',
+        name: 'Cycle 7: Rejecting Corners While Keeping 1X2 (Target 50)',
         target: 50,
         fixtureCount: 50,
-        marketBuilder: ({ home, fid, idx }) => {
-          const pick = idx % 3;
-          if (pick === 0) return [{ i: 0, title: 'Total corners', label: 'Over 8.5', odds: 1.38, marketId: `m27_${fid}`, outcomeId: `o27_${fid}` }];
-          if (pick === 1) return [{ i: 0, title: 'Corner 1x2', label: '1', odds: 1.40, marketId: `m28_${fid}`, outcomeId: `o28_${fid}` }];
-          return [{ i: 0, title: `${home} total corners`, label: 'Over 4.5', odds: 1.42, marketId: `m29_${fid}`, outcomeId: `o29_${fid}` }];
-        },
+        marketBuilder: ({ fid }) => [
+          { i: 0, title: '1X2', label: '1', odds: 1.38, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
+          { i: 1, title: 'Total corners', label: 'Over 8.5', odds: 1.38, marketId: `m27_${fid}`, outcomeId: `o27_${fid}` },
+          { i: 2, title: 'Corner 1x2', label: '1', odds: 1.40, marketId: `m28_${fid}`, outcomeId: `o28_${fid}` },
+        ],
       },
       {
         cycleNum: 8,
-        name: 'Cycle 8: High Target Odds 200 with 150 Discovered -> 100-Cap Pool (18+ legs)',
+        name: 'Cycle 8: High Target Odds 200 with 150 Discovered -> 100-Cap Pool (15+ legs)',
         target: 200,
         fixtureCount: 150,
         marketBuilder: ({ fid, idx }) => [
-          { i: 0, title: 'Double chance', label: '1X', odds: 1.35 + (idx % 3) * 0.02, marketId: `m2_${fid}`, outcomeId: `o2_${fid}` },
+          { i: 0, title: '1X2', label: '1', odds: 1.35 + (idx % 3) * 0.02, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
       {
@@ -307,7 +296,7 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
         fixtureCount: 60,
         oddsDriftFactor: 1.03,
         marketBuilder: ({ fid }) => [
-          { i: 0, title: 'Total', label: 'Over 1.5', odds: 1.36, marketId: `m5_${fid}`, outcomeId: `o5_${fid}` },
+          { i: 0, title: '1X2', label: '1', odds: 1.36, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
       {
@@ -318,7 +307,7 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
         customFirstFixture: { home: 'Real Jaen CF', away: 'Valencia CF' },
         deliberateMissingLegIndex: 0,
         marketBuilder: ({ fid }) => [
-          { i: 0, title: 'Double chance', label: '1X', odds: 1.36, marketId: `m2_${fid}`, outcomeId: `o2_${fid}` },
+          { i: 0, title: '1X2', label: '1', odds: 1.36, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
       {
@@ -331,7 +320,7 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
           { i: 1, title: 'Asian Handicap', label: `${home} -0.5`, odds: 1.60 },
           { i: 2, title: 'Handicap', label: 'home 2:0', odds: 1.25 },
           { i: 3, title: 'To score in both halves', label: 'No', odds: 1.35 },
-          { i: 4, title: `${home} total`, label: 'Over 0.5', odds: 1.40, marketId: `m7_${fid}`, outcomeId: `o7_${fid}` },
+          { i: 4, title: '1X2', label: '1', odds: 1.40, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
       {
@@ -340,8 +329,8 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
         target: 100,
         fixtureCount: 65,
         simulateUnavailableFirstCand: true,
-        marketBuilder: ({ home, fid }) => [
-          { i: 0, title: `${home} total`, label: 'Over 0.5', odds: 1.38, marketId: `m7_${fid}`, outcomeId: `o7_${fid}` },
+        marketBuilder: ({ fid }) => [
+          { i: 0, title: '1X2', label: '1', odds: 1.38, marketId: `m1_${fid}`, outcomeId: `o1_${fid}` },
         ],
       },
     ];
@@ -385,7 +374,7 @@ test('Phase 6: 12 independent large-ticket end-to-end acceptance cycles (10–20
           assert.equal(approvedMarkets.isProhibitedHandicapText(c.market, c.outcome), false, `${spec.name}: handicap leaked`);
           assert.equal(c.hcp, undefined);
           assert.equal(c.handicap, undefined);
-          if (c.p >= minP && c.odds >= analyze.CFG.minOdds && c.odds < analyze.CFG.maxOdds) {
+          if (c.p >= minP && c.odds >= analyze.CFG.minOdds && c.odds <= analyze.CFG.maxOdds) {
             qualifyingCandidates.push(c);
           }
         }
@@ -546,8 +535,9 @@ test('Phase 7: Comprehensive Failure-Injection Tests across all boundaries (hand
     assert.equal(wRej.verified, false, `Worker must reject ${mkt}/${out}`);
   }
 
-  // 2) Generic "To Score In Both Halves — No" & wrong team identity rejected at every boundary
+  // 2) Generic "To Score In Both Halves — No" & wrong team identity rejected at every boundary; ONLY 1X2 Home/Away Win passes
   assert.equal(approvedMarkets.matchApprovedMarket('To score in both halves', 'No', ev).approved, false);
+  assert.equal(approvedMarkets.matchApprovedMarket('CD Coria to score in both halves', 'No', ev).approved, false);
   assert.equal(
     approvedMarkets.validateFootballLegStrict({
       ...ev, sport: 'football', market: 'To Score In Both Halves', outcome: 'No', approvedMarketId: 'home_score_both_halves',
@@ -556,21 +546,18 @@ test('Phase 7: Comprehensive Failure-Injection Tests across all boundaries (hand
   );
   assert.equal(
     approvedMarkets.validateFootballLegStrict({
-      ...ev, sport: 'football', market: 'Arsenal FC to score in both halves', outcome: 'No', approvedMarketId: 'home_score_both_halves', selectedTeam: 'Arsenal FC',
+      ...ev, sport: 'football', market: '1X2', outcome: 'Arsenal FC', approvedMarketId: 'match_result_1x2',
     }).valid,
     false
   );
-  // Valid team-explicit CD Coria vs Malaga CF MUST pass and preserve team name
-  const validHome = approvedMarkets.matchApprovedMarket('CD Coria to score in both halves', 'No', ev);
-  const validAway = approvedMarkets.matchApprovedMarket('Malaga CF to score in both halves', 'No', ev);
+  const validHome = approvedMarkets.matchApprovedMarket('1X2', 'CD Coria', ev);
+  const validAway = approvedMarkets.matchApprovedMarket('1X2', 'Malaga CF', ev);
   assert.equal(validHome.approved, true);
-  assert.equal(validHome.approvedMarketId, 'home_score_both_halves');
-  assert.equal(validHome.selectedTeam, 'CD Coria');
-  assert.match(validHome.resolvedMarketLabel, /CD Coria/i);
+  assert.equal(validHome.approvedMarketId, 'match_result_1x2');
+  assert.equal(validHome.canonicalOutcome, 'H');
   assert.equal(validAway.approved, true);
-  assert.equal(validAway.approvedMarketId, 'away_score_both_halves');
-  assert.equal(validAway.selectedTeam, 'Malaga CF');
-  assert.match(validAway.resolvedMarketLabel, /Malaga CF/i);
+  assert.equal(validAway.approvedMarketId, 'match_result_1x2');
+  assert.equal(validAway.canonicalOutcome, 'A');
 
   // 3) Wrong outcome, wrong period (1H vs 2H), wrong line (1.5 vs 2.5), missing selection, incomplete betslip
   const leg1H = { home: 'CD Coria', away: 'Malaga CF', market: '1st half - total', outcome: 'Over 1.5', period: '1h', line: 1.5, approvedMarketId: 'first_half_total' };

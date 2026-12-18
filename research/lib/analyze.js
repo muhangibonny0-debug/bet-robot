@@ -10,17 +10,17 @@ const approvedMarkets = require('./approved_markets');
 const sportMarkets = require('./sport_markets');
 const { classifyCompetition } = require('./league_priority');
 
-const HIGH_ODDS_THRESHOLD = 3.0;
-const MAX_SAFE_FOOTBALL_ODDS = 4.0;
+const HIGH_ODDS_THRESHOLD = 5.0;
 
 const CFG = {
   minForm: 3, // recent matches needed for full form confidence
-  minProb: { football: 0.62, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
+  // Football strictly uses 3-way 1X2 Home/Away Win (no Draw), calibrated at 0.45 plural-favorite floor;
+  // Basketball and other sports keep their separate domain thresholds untouched.
+  minProb: { football: 0.45, basketball: 0.55, tennis: 0.55, baseball: 0.52, hockey: 0.5 },
   minConfidenceFootball: 0.60,
   minFootballOdds: 1.20,
   minOdds: 1.20,
-  // Football safe odds cap prevents risky high-variance longshots (e.g. @4.30); non-football keeps 1000.
-  maxOdds: 1000,
+  maxOdds: Number.POSITIVE_INFINITY,
   wForm: 0.25,
   wH2H: 0.1,
   wDraw: 0.15,
@@ -186,7 +186,18 @@ function buildEvidenceProfile(ev) {
   const hF = formOf(st.homeForm);
   const aF = formOf(st.awayForm);
   const formN = Math.min(hF.n, aF.n);
-  const h2n = st.h2h ? st.h2h.n : 0;
+  const h2hOverallSrc = (st.historicalH2H && st.historicalH2H.overall) || st.overallH2H || null;
+  const h2hRec = st.h2h && Number(st.h2h.n) > 0
+    ? { n: Number(st.h2h.n), H: Number(st.h2h.H || 0), X: Number(st.h2h.X || 0), A: Number(st.h2h.A || 0) }
+    : (h2hOverallSrc && Number(h2hOverallSrc.totalMeetings) > 0
+      ? {
+          n: Number(h2hOverallSrc.totalMeetings),
+          H: Number(h2hOverallSrc.homeWins || 0),
+          X: Number(h2hOverallSrc.draws || 0),
+          A: Number(h2hOverallSrc.awayWins || 0),
+        }
+      : null);
+  const h2n = h2hRec ? h2hRec.n : 0;
 
   const g = st.goals;
   let derivedGoals = g;
@@ -259,8 +270,8 @@ function buildEvidenceProfile(ev) {
     }
   }
   if (!stat1x2 && formN >= 2) {
-    const baseH = 0.42 + 0.25 * (hF.rate - aF.rate) + (h2n ? 0.1 * ((st.h2h.H - st.h2h.A) / h2n) : 0);
-    const baseA = 0.32 - 0.25 * (hF.rate - aF.rate) - (h2n ? 0.1 * ((st.h2h.H - st.h2h.A) / h2n) : 0);
+    const baseH = 0.42 + 0.25 * (hF.rate - aF.rate) + (h2n ? 0.1 * ((h2hRec.H - h2hRec.A) / h2n) : 0);
+    const baseA = 0.32 - 0.25 * (hF.rate - aF.rate) - (h2n ? 0.1 * ((h2hRec.H - h2hRec.A) / h2n) : 0);
     const baseX = sport === 'football' ? Math.max(0.12, 1 - baseH - baseA) : 0;
     const pH = Math.max(0.05, baseH), pA = Math.max(0.05, baseA), pX = Math.max(0, baseX);
     const s = pH + pA + pX;
@@ -349,7 +360,7 @@ function buildEvidenceProfile(ev) {
     const pm = { H: 1 / H.odds / inv, A: 1 / A.odds / inv, X: X && X.odds > 1 ? 1 / X.odds / inv : 0 };
     marketImplied = pm;
     const fe = hF.rate - aF.rate;
-    const he = h2n ? (st.h2h.H - st.h2h.A) / h2n : 0;
+    const he = h2n ? (h2hRec.H - h2hRec.A) / h2n : 0;
     let pH = pm.H * (1 + CFG.wForm * fe + CFG.wH2H * he);
     let pA = pm.A * (1 - CFG.wForm * fe - CFG.wH2H * he);
     let pX = pm.X * (1 - CFG.wDraw * Math.abs(fe));
@@ -383,7 +394,7 @@ function buildEvidenceProfile(ev) {
   if (st.homeForm) facts.push(`${ev.home} recent form: ${st.homeForm}`);
   if (st.awayForm) facts.push(`${ev.away} recent form: ${st.awayForm}`);
   if (st.probs) facts.push(`BangBet win probability: ${Math.round(st.probs.H * 100)}% / draw ${Math.round(st.probs.X * 100)}% / ${Math.round(st.probs.A * 100)}%`);
-  if (h2n) facts.push(`Head-to-head (${h2n}): ${ev.home} ${st.h2h.H} wins, ${st.h2h.X} draws, ${ev.away} ${st.h2h.A} wins`);
+  if (h2n) facts.push(`Head-to-head (${h2n}): ${ev.home} ${h2hRec.H} wins, ${h2hRec.X} draws, ${ev.away} ${h2hRec.A} wins`);
   else facts.push('Head-to-head: no meetings found');
   if (metrics.corner) facts.push(`Season corners avg: ${metrics.corner.totalLambda.toFixed(2)}`);
   if (metrics.card) facts.push(`Season cards avg: ${metrics.card.totalLambda.toFixed(2)}`);
@@ -398,6 +409,7 @@ function buildEvidenceProfile(ev) {
     aF,
     formN,
     h2n,
+    h2hRec,
     conf: confidenceScore,
     confidenceScore,
     facts,
@@ -759,7 +771,7 @@ function lambdaFor(profile, domain, period, teamScope) {
 // Step 4: Evaluate one dynamically interpreted market against the match's real evidence profile.
 // Returns { p, why, domain } or null when required statistics are missing.
 function evaluateSemanticMarket(sem, m, ev, profile) {
-  const { st, outcome1x2, scoreGrid, lamH, lamA, hF, aF, h2n, sport, marketImplied } = profile;
+  const { st, outcome1x2, scoreGrid, lamH, lamA, hF, aF, h2n, h2hRec, sport, marketImplied } = profile;
 
   if (sem.kind === 'win') {
     if (sem.period !== 'ft' || !outcome1x2) return null;
@@ -770,7 +782,7 @@ function evaluateSemanticMarket(sem, m, ev, profile) {
     const why = sem.side === 'X'
       ? `Draw model probability ${Math.round(100 * p)}% from collected match statistics (${st.homeForm || 'n/a'} vs ${st.awayForm || 'n/a'}).`
       : `${sem.side === 'H' ? ev.home : ev.away} win: form ${hF.w}/${hF.n} vs ${aF.w}/${aF.n}` +
-        (h2n ? `, H2H ${st.h2h.H}-${st.h2h.X}-${st.h2h.A}` : '') +
+        (h2n && h2hRec ? `, H2H ${h2hRec.H}-${h2hRec.X}-${h2hRec.A}` : '') +
         `.${imp} Model probability ${Math.round(100 * p)}%.`;
     return { p, why, domain: 'result' };
   }
@@ -1209,7 +1221,7 @@ function buildLegMsportStatsSnapshot(ev) {
     }
     return null;
   };
-  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || null;
+  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || st.overallH2H || null;
   const h2hRaw = st.h2h || null;
   let h2hSnapshot;
   if (h2hOverall && Number(h2hOverall.totalMeetings) > 0) {
@@ -1313,7 +1325,7 @@ function evaluateFixtureFormAdvantage(ev, profile) {
   const goalGap = (lamH != null && lamA != null) ? (lamH - lamA) : 0;
 
   // H2H balance (positive favors Home)
-  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || null;
+  const h2hOverall = (st.historicalH2H && st.historicalH2H.overall) || st.overallH2H || null;
   const h2hN = h2hOverall ? Number(h2hOverall.totalMeetings || 0) : Number((st.h2h && st.h2h.n) || 0);
   const h2hH = h2hOverall ? Number(h2hOverall.homeWins || 0) : Number((st.h2h && st.h2h.H) || 0);
   const h2hA = h2hOverall ? Number(h2hOverall.awayWins || 0) : Number((st.h2h && st.h2h.A) || 0);
@@ -1453,6 +1465,10 @@ function verifyMarketEvidenceGate(sem, res, ev, profile, formEval) {
   // A. Match Result (1x2 Home / Away)
   if (sem.kind === 'win') {
     const side = sem.side;
+    if (side !== 'H' && side !== 'A') {
+      return { ok: false, reason: 'draw_outcome_excluded' };
+    }
+    const oppSide = side === 'H' ? 'A' : 'H';
     const sideInd = side === 'H' ? indH : indA;
     const sideRate = side === 'H' ? hRate : aRate;
     const sideF = side === 'H' ? hF : aF;
@@ -1461,6 +1477,14 @@ function verifyMarketEvidenceGate(sem, res, ev, profile, formEval) {
     }
     if (sideInd.length < 2) {
       return { ok: false, reason: `match_winner_needs_multiple_indicators (${sideInd.length})` };
+    }
+    if (profile.outcome1x2) {
+      const pSide = Number(profile.outcome1x2[side] || 0);
+      const pOpp = Number(profile.outcome1x2[oppSide] || 0);
+      const pDraw = Number(profile.outcome1x2.X || 0);
+      if (pSide <= pOpp || pSide <= pDraw) {
+        return { ok: false, reason: 'match_winner_not_clear_favorite_in_3way_model' };
+      }
     }
     return { ok: true };
   }
@@ -1699,11 +1723,10 @@ function candidates(ev, req) {
       }
     }
 
-    const safeOddsOk = isFootball
-      ? (m.odds >= CFG.minFootballOdds && m.odds <= MAX_SAFE_FOOTBALL_ODDS && (m.odds <= HIGH_ODDS_THRESHOLD || (res.p >= 0.72 && profile.confidenceScore >= 0.78)))
-      : (m.odds <= CFG.maxOdds);
+    const minOddsFloor = isFootball ? CFG.minFootballOdds : CFG.minOdds;
+    const safeOddsOk = Number.isFinite(m.odds) && m.odds >= minOddsFloor && m.odds <= CFG.maxOdds;
     const safeConfOk = !isFootball || profile.confidenceScore >= CFG.minConfidenceFootball;
-    const qualifies = res.p >= minProb && m.odds >= CFG.minOdds && safeOddsOk && safeConfOk;
+    const qualifies = res.p >= minProb && safeOddsOk && safeConfOk;
     if (qualifies && ap && ap.approved) approvedMarketsQualifyingSet.add(ap.approvedMarketId);
     if (!qualifies) {
       rejectedInsufficientEvidenceCount++;
@@ -1711,8 +1734,8 @@ function candidates(ev, req) {
         const whyNo = res.p < minProb
           ? `modelProbability ${res.p.toFixed(2)} < threshold ${minProb.toFixed(2)}`
           : (!safeOddsOk
-            ? `unsafe football odds ${m.odds} (max safe ${CFG.maxSafeFootballOdds})`
-            : `odds ${m.odds} outside [${CFG.minOdds}, ${CFG.maxOdds}]`);
+            ? `odds ${m.odds} below minimum ${minOddsFloor.toFixed(2)}`
+            : `confidenceScore ${profile.confidenceScore.toFixed(2)} < ${CFG.minConfidenceFootball.toFixed(2)}`);
         rejectedAlternatives.push({
           market: m.title,
           outcome: m.label,
@@ -1722,8 +1745,7 @@ function candidates(ev, req) {
           reason: whyNo,
         });
       }
-      // Hard safety gate: never emit unsafe high-odds football picks (> 4.0) into candidate pool
-      if (isFootball && !safeOddsOk) continue;
+      continue;
     }
 
     const resolvedLine = isFootball
@@ -1780,14 +1802,13 @@ function candidates(ev, req) {
       bookmakerVerified: true,
       catalogId: m.catalogId,
       // Evidence-first composite score: prioritizes modelProbability, confidenceScore,
-      // and verified multi-indicator form/standing advantage (never chases high odds).
+      // and verified multi-indicator form/standing advantage (no artificial max-odds penalty).
       score: Math.max(
         0,
         res.p * (0.60 + 0.40 * profile.confidenceScore) +
           (formEval && Number.isFinite(formEval.advantageScore) ? 0.08 * formEval.advantageScore : 0) +
           Math.min(0.10, 0.08 * Math.max(0, res.p * m.odds - 1)) -
-          (m.odds < 1.20 ? (1.20 - m.odds) * 1.4 : 0) -
-          (m.odds > 2.50 && res.p < 0.78 ? (m.odds - 2.50) * 0.12 : 0)
+          (m.odds < 1.20 ? (1.20 - m.odds) * 1.4 : 0)
       ),
       ...(formEval ? { formAdvantage: { favoredSide: formEval.favoredSide, score: formEval.advantageScore, reason: formEval.reason } } : {}),
       requiresHighOddsVerification: m.odds >= HIGH_ODDS_THRESHOLD,
@@ -1974,7 +1995,7 @@ function verifyHighOddsCandidate(cand, ev, freshStats, freshMarkets) {
 
   // 6) Independently recalculate probability from fresh stats and verify consistency
   const minProb = CFG.minProb[profile.sport] || 0.5;
-  checks.recalculatedConsistent = !!(recalc && recalc.p >= Math.max(minProb, 0.55) && Math.abs(recalc.p - cand.p) <= 0.12);
+  checks.recalculatedConsistent = !!(recalc && recalc.p >= minProb && Math.abs(recalc.p - cand.p) <= 0.12);
   if (!checks.recalculatedConsistent) {
     return {
       verified: false,
@@ -1983,16 +2004,23 @@ function verifyHighOddsCandidate(cand, ev, freshStats, freshMarkets) {
     };
   }
 
-  // 7) Sanity-check odds vs evidence: extreme divergence (e.g., bookmaker implies <12% while model claims >70%
-  // without corroborating provider probability or strong sample >= 6) indicates unmodelled class/injury gap
+  // 7) Verify fresh statistical evidence still passes form & multi-indicator gates (no artificial max-odds cap)
   const impliedProb = 1 / matchedMarket.odds;
-  const maxAllowedRatio = minSample >= 6 ? 4.2 : 3.2;
-  checks.oddsEvidenceConsistent = (recalc.p / Math.max(0.02, impliedProb)) <= maxAllowedRatio;
+  let freshEvidenceOk = Number.isFinite(matchedMarket.odds) && matchedMarket.odds >= CFG.minOdds && recalc.p >= minProb;
+  if (freshEvidenceOk && isFootball) {
+    const freshFormEval = evaluateFixtureFormAdvantage(freshEv, profile);
+    const freshSem = interpretMarketSemantics(matchedMarket, freshEv, profile);
+    const freshGate = freshFormEval && freshFormEval.qualified
+      ? verifyMarketEvidenceGate(freshSem, recalc, freshEv, profile, freshFormEval)
+      : { ok: false };
+    freshEvidenceOk = Boolean(freshFormEval && freshFormEval.qualified && freshGate && freshGate.ok);
+  }
+  checks.oddsEvidenceConsistent = freshEvidenceOk;
   if (!checks.oddsEvidenceConsistent) {
     return {
       verified: false,
       checks,
-      reason: `extreme divergence between model (${(recalc.p * 100).toFixed(1)}%) and implied odds (${(impliedProb * 100).toFixed(1)}%) at ${matchedMarket.odds}`,
+      reason: `rechecked multi-indicator statistical evidence did not support selection at ${matchedMarket.odds}`,
     };
   }
 

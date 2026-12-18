@@ -308,7 +308,7 @@ function parseBangbetOddsApi(net, ev = {}) {
             if (o.active === false || o.outcomeActive === false || o.marketActive === false || o.matchActive === false) continue;
             const label = String(o.desc || o.name || o.label || o.title || '').trim();
             const price = Number(o.odds || o.price || o.odd || o.value);
-            if (!label || !Number.isFinite(price) || price <= 1 || price >= 1000) continue;
+            if (!label || !Number.isFinite(price) || price <= 1) continue;
             const key = `${norm(title)}|${norm(label)}|${price.toFixed(2)}`;
             if (seen.has(key)) continue;
             seen.add(key);
@@ -641,7 +641,7 @@ async function markets(page, ev, opts = {}) {
     }
   }
   return list
-    .filter((m) => m.title && Number.isFinite(m.odds) && m.odds > 1 && m.odds < 1000 && !/suspend|lock/i.test(`${m.title} ${m.label}`))
+    .filter((m) => m.title && Number.isFinite(m.odds) && m.odds > 1 && !/suspend|lock/i.test(`${m.title} ${m.label}`))
     .map((m) => {
       const legacyCls = classify(m.title, m.label, ev);
       const ap = matchMarketForEvent(m.title, m.label, ev);
